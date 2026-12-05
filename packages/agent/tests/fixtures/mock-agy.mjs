@@ -59,7 +59,7 @@ if (args.includes("--help")) {
     "  --add-dir                       Add a directory to the workspace (repeatable) (default [])",
     "  --conversation                  Resume a previous conversation by ID",
     "  --dangerously-skip-permissions  Auto-approve all tool permission requests without prompting",
-    "  --effort                        Reasoning effort for the current CLI session (low|medium|high|max)",
+    "  --effort                        Reasoning effort for the current CLI session (low|medium|high|xhigh|max)",
     "  --mode                          Set the agent execution mode for this session (accept-edits, plan)",
     "  --model                         Model for the current CLI session",
     "  --output-format                 Output format for print mode (text, json, stream-json) (default text)",
@@ -83,6 +83,8 @@ if (args[0] === "models") {
   }
   console.log([
     "gemini-3.8-flash-high     Gemini 3.8 Flash (High)",
+    "gemini-3.8-flash-xhigh    Gemini 3.8 Flash (XHigh)",
+    "gemini-3.8-flash-medium   Gemini 3.8 Flash (Medium)",
     "gemini-3.1-pro-high       Gemini 3.1 Pro (High)",
     "claude-sonnet-4-6         Claude Sonnet 4.6 (Thinking)",
   ].join("\n"));

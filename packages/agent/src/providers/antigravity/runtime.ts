@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import type { AgentMode, ProviderConfig, ProviderRuntimeContext } from "../../types.js";
 import { findBinary, type ResolvedBinary } from "../../utils/binary.js";
+import { resolveAgyModelAndEffort } from "./effort.js";
 
 /** Running `agy` with no arguments signs in through the browser. */
 export const AGY_LOGIN_COMMAND = "agy";
@@ -53,8 +54,9 @@ export function buildAgyArgs(
 ): string[] {
   const args = ["--input-format", "stream-json", "--output-format", "stream-json"];
   if (options.resumeId) args.push("--conversation", options.resumeId);
-  if (options.model) args.push("--model", options.model);
-  if (config.effort) args.push("--effort", config.effort);
+  const { model, effort } = resolveAgyModelAndEffort(options.model, config.effort);
+  if (model) args.push("--model", model);
+  if (effort) args.push("--effort", effort);
   const mode = resolveAgyMode(config);
   if (mode) args.push("--mode", mode);
   if (agySkipsPermissions(config)) args.push("--dangerously-skip-permissions");

@@ -96,6 +96,23 @@ describe("executeAntigravityProvider", () => {
     expect(result.usage).toHaveProperty("gemini-3.1-pro-high");
   });
 
+  it("strips a conflicting effort suffix from a legacy slug before spawning agy", async () => {
+    const dir = await tempDir();
+    const argsFile = path.join(dir, "args.jsonl");
+    await run({
+      cwd: dir,
+      model: "gemini-3.1-pro-high",
+      env: { MOCK_DUMP_ARGS_TO: argsFile },
+      config: { effort: "xhigh" },
+    });
+    const [args] = await readJsonLines<string[]>(argsFile);
+    expect(args).toEqual([
+      "--input-format", "stream-json", "--output-format", "stream-json",
+      "--model", "gemini-3.1-pro",
+      "--effort", "xhigh",
+    ]);
+  });
+
   it("plan mode wins over skipPermissions and the default mode adds no flag", async () => {
     const dir = await tempDir();
     const argsFile = path.join(dir, "args.jsonl");

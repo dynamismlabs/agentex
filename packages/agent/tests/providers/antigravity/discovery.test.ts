@@ -15,7 +15,7 @@ const MOCK_AGY = path.resolve(import.meta.dirname, "../../fixtures/mock-agy.sh")
 afterEach(() => clearModelCache("antigravity"));
 
 describe("parseAntigravityModels", () => {
-  it("parses the documented `agy models` text table", () => {
+  it("parses and groups the documented `agy models` text table", () => {
     // From https://antigravity.google/docs/cli/headless ("Select a model, effort, or agent").
     const output = [
       "gemini-3.8-flash-high     Gemini 3.8 Flash (High)",
@@ -25,22 +25,30 @@ describe("parseAntigravityModels", () => {
       "...",
     ].join("\n");
     expect(parseAntigravityModels(output)).toEqual([
-      { id: "gemini-3.8-flash-high", name: "Gemini 3.8 Flash (High)" },
-      { id: "gemini-3.8-flash-medium", name: "Gemini 3.8 Flash (Medium)" },
-      { id: "gemini-3.1-pro-high", name: "Gemini 3.1 Pro (High)" },
+      { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", supportedEfforts: ["medium", "high"] },
+      { id: "gemini-3.1-pro", name: "Gemini 3.1 Pro", supportedEfforts: ["high"] },
       { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6 (Thinking)" },
     ]);
   });
 
   it("ignores progress lines, markers, and duplicates", () => {
     const output = "Fetching available models...\n* gemini-3.1-pro-high   Gemini 3.1 Pro (High) (current)\ngemini-3.1-pro-high  dup\n";
-    expect(parseAntigravityModels(output)).toEqual([{ id: "gemini-3.1-pro-high", name: "Gemini 3.1 Pro (High)" }]);
+    expect(parseAntigravityModels(output)).toEqual([
+      { id: "gemini-3.1-pro", name: "Gemini 3.1 Pro", supportedEfforts: ["high"] },
+    ]);
   });
 
   it("accepts a JSON catalog when a build prints one", () => {
     expect(parseAntigravityModels(JSON.stringify({ models: [{ slug: "gemini-x", display_name: "Gemini X" }, "bare-model"] }))).toEqual([
       { id: "gemini-x", name: "Gemini X" },
       { id: "bare-model", name: "bare-model" },
+    ]);
+    expect(parseAntigravityModels(JSON.stringify({
+      models: [
+        { slug: "gemini-4-neon", display_name: "Gemini 4 Neon", supported_efforts: ["xhigh", "low", "high"], default_effort: "high" },
+      ],
+    }))).toEqual([
+      { id: "gemini-4-neon", name: "Gemini 4 Neon", supportedEfforts: ["low", "high", "xhigh"], defaultEffort: "high" },
     ]);
     expect(parseAntigravityModels("")).toEqual([]);
   });
@@ -49,7 +57,11 @@ describe("parseAntigravityModels", () => {
 describe("listAntigravityModels", () => {
   it("falls back to the text form when `models --output-format json` is unsupported", async () => {
     const models = await listAntigravityModels({ config: { command: MOCK_AGY } });
-    expect(models.map((m) => m.id)).toEqual(["gemini-3.8-flash-high", "gemini-3.1-pro-high", "claude-sonnet-4-6"]);
+    expect(models).toEqual([
+      { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", supportedEfforts: ["medium", "high", "xhigh"] },
+      { id: "gemini-3.1-pro", name: "Gemini 3.1 Pro", supportedEfforts: ["high"] },
+      { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6 (Thinking)" },
+    ]);
   });
 
   it("explains a missing sign-in instead of returning an empty catalog", async () => {
@@ -138,6 +150,21 @@ describe("agy argument helpers", () => {
   it("builds stream-json args with resume", () => {
     expect(buildAgyArgs({}, { resumeId: "c1", model: null })).toEqual([
       "--input-format", "stream-json", "--output-format", "stream-json", "--conversation", "c1",
+    ]);
+  });
+
+  it("strips a conflicting effort suffix from a legacy model slug", () => {
+    expect(buildAgyArgs({ effort: "xhigh" }, { resumeId: null, model: "gemini-4-neon-high" })).toEqual([
+      "--input-format", "stream-json", "--output-format", "stream-json",
+      "--model", "gemini-4-neon", "--effort", "xhigh",
+    ]);
+    expect(buildAgyArgs({ effort: "high" }, { resumeId: null, model: "gemini-4-neon-high" })).toEqual([
+      "--input-format", "stream-json", "--output-format", "stream-json",
+      "--model", "gemini-4-neon-high", "--effort", "high",
+    ]);
+    expect(buildAgyArgs({}, { resumeId: null, model: "gemini-4-neon-xhigh" })).toEqual([
+      "--input-format", "stream-json", "--output-format", "stream-json",
+      "--model", "gemini-4-neon-xhigh",
     ]);
   });
 
