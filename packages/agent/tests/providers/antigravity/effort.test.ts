@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { parseAntigravityModels } from "../../../src/providers/antigravity/discovery.js";
 import {
   groupAntigravityModels,
-  resolveAgyModelAndEffort,
   sortAntigravityEfforts,
   splitAgyModelSlug,
 } from "../../../src/providers/antigravity/effort.js";
@@ -54,14 +53,60 @@ describe("antigravity effort grouping", () => {
     ]);
   });
 
-  it("groups bare effort-suffixed slugs only when siblings confirm the family", () => {
+  it("keeps unlabeled bare slugs separate unless a confirmed base or labeled sibling exists", () => {
     expect(groupAntigravityModels([
-      { id: "gemini-4-neon-xhigh", name: "gemini-4-neon-xhigh" },
-      { id: "gemini-4-neon-low", name: "gemini-4-neon-low" },
       { id: "qwen-max", name: "qwen-max" },
+      { id: "qwen-high", name: "qwen-high" },
     ])).toEqual([
-      { id: "gemini-4-neon", name: "gemini-4-neon", supportedEfforts: ["low", "xhigh"] },
       { id: "qwen-max", name: "qwen-max" },
+      { id: "qwen-high", name: "qwen-high" },
+    ]);
+
+    expect(groupAntigravityModels([
+      { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+      { id: "gemini-4-neon-xhigh", name: "gemini-4-neon-xhigh" },
+    ])).toEqual([
+      { id: "gemini-4-neon", name: "Gemini 4 Neon", supportedEfforts: ["high", "xhigh"] },
+    ]);
+  });
+
+  it("produces identical grouping regardless of duplicate text row order", () => {
+    const bareFirst = parseAntigravityModels("neon-high\nother-model\tOther\nneon-high\tNeon (High)\n");
+    const labeledFirst = parseAntigravityModels("neon-high\tNeon (High)\nother-model\tOther\nneon-high\n");
+    const expected = [
+      { id: "neon", name: "Neon", supportedEfforts: ["high"] },
+      { id: "other-model", name: "Other" },
+    ];
+    expect(bareFirst).toEqual(expected);
+    expect(labeledFirst).toEqual(expected);
+  });
+
+  it("merges mixed JSON catalogs cleanly and lets structured base rows take precedence", () => {
+    expect(parseAntigravityModels(JSON.stringify({
+      models: [
+        { slug: "neon", display_name: "Neon", supported_efforts: ["high"] },
+        "neon-high",
+        "neon-xhigh",
+      ],
+    }))).toEqual([
+      { id: "neon", name: "Neon", supportedEfforts: ["high", "xhigh"] },
+    ]);
+
+    expect(parseAntigravityModels(JSON.stringify({
+      models: [
+        { slug: "neon-high", display_name: "Neon (High)", default_effort: "high" },
+        { slug: "neon", display_name: "Neon Canonical", supported_efforts: ["low", "high"], default_effort: "low" },
+      ],
+    }))).toEqual([
+      { id: "neon", name: "Neon Canonical", supportedEfforts: ["low", "high"], defaultEffort: "low" },
+    ]);
+
+    expect(parseAntigravityModels(JSON.stringify({
+      models: [
+        { slug: "neon-high", display_name: "Neon (High)", default_effort: "high" },
+      ],
+    }))).toEqual([
+      { id: "neon", name: "Neon", supportedEfforts: ["high"], defaultEffort: "high" },
     ]);
   });
 
@@ -80,34 +125,5 @@ describe("antigravity effort grouping", () => {
     expect(sortAntigravityEfforts(["max", "xhigh", "low", "ultra", "medium", "high", "none", "minimal"])).toEqual([
       "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
     ]);
-  });
-});
-
-describe("resolveAgyModelAndEffort", () => {
-  it("keeps base models paired with any effort", () => {
-    expect(resolveAgyModelAndEffort("gemini-4-neon", "xhigh")).toEqual({ model: "gemini-4-neon", effort: "xhigh" });
-    expect(resolveAgyModelAndEffort("gemini-4-neon", undefined)).toEqual({ model: "gemini-4-neon", effort: null });
-  });
-
-  it("keeps a suffixed slug alone or paired with the matching effort", () => {
-    expect(resolveAgyModelAndEffort("gemini-4-neon-xhigh", undefined)).toEqual({ model: "gemini-4-neon-xhigh", effort: null });
-    expect(resolveAgyModelAndEffort("gemini-4-neon-high", "high")).toEqual({ model: "gemini-4-neon-high", effort: "high" });
-  });
-
-  it("strips a conflicting effort suffix from a suffixed slug so agy does not reject it", () => {
-    expect(resolveAgyModelAndEffort("gemini-4-neon-high", "xhigh")).toEqual({ model: "gemini-4-neon", effort: "xhigh" });
-    expect(resolveAgyModelAndEffort("claude-opus-5-5-low", "high")).toEqual({ model: "claude-opus-5-5", effort: "high" });
-  });
-
-  it("leaves non-effort slugs, custom URLs, and effort-only calls untouched", () => {
-    expect(resolveAgyModelAndEffort("gemini-pro-orchestrator-neon", undefined)).toEqual({
-      model: "gemini-pro-orchestrator-neon",
-      effort: null,
-    });
-    expect(resolveAgyModelAndEffort("gemini-api://gemini-2.5-pro-high", "xhigh")).toEqual({
-      model: "gemini-api://gemini-2.5-pro-high",
-      effort: "xhigh",
-    });
-    expect(resolveAgyModelAndEffort(null, "xhigh")).toEqual({ model: null, effort: "xhigh" });
   });
 });

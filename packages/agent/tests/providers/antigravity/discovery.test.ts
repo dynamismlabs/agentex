@@ -153,14 +153,14 @@ describe("agy argument helpers", () => {
     ]);
   });
 
-  it("strips a conflicting effort suffix from a legacy model slug", () => {
-    expect(buildAgyArgs({ effort: "xhigh" }, { resumeId: null, model: "gemini-4-neon-high" })).toEqual([
+  it("passes model and effort verbatim without rewriting custom model keys", () => {
+    expect(buildAgyArgs({ effort: "high" }, { resumeId: null, model: "qwen-max" })).toEqual([
+      "--input-format", "stream-json", "--output-format", "stream-json",
+      "--model", "qwen-max", "--effort", "high",
+    ]);
+    expect(buildAgyArgs({ effort: "xhigh" }, { resumeId: null, model: "gemini-4-neon" })).toEqual([
       "--input-format", "stream-json", "--output-format", "stream-json",
       "--model", "gemini-4-neon", "--effort", "xhigh",
-    ]);
-    expect(buildAgyArgs({ effort: "high" }, { resumeId: null, model: "gemini-4-neon-high" })).toEqual([
-      "--input-format", "stream-json", "--output-format", "stream-json",
-      "--model", "gemini-4-neon-high", "--effort", "high",
     ]);
     expect(buildAgyArgs({}, { resumeId: null, model: "gemini-4-neon-xhigh" })).toEqual([
       "--input-format", "stream-json", "--output-format", "stream-json",

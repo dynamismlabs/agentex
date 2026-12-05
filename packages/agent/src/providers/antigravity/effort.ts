@@ -8,15 +8,12 @@
  * `agy --model` accepts either the grouped base slug paired with `--effort`
  * (`--model gemini-4-neon --effort xhigh`) or the suffixed slug on its own
  * (`--model gemini-4-neon-xhigh`), and rejects a suffixed slug paired with a
- * different `--effort` (`--model gemini-4-neon-high conflicts with --effort=xhigh`).
+ * different `--effort`.
  *
- * Grouping effort variants under their base model gives callers one uniform
- * `(model, supportedEfforts)` shape across providers, discovers per-model
- * levels such as `xhigh` automatically, and leaves non-effort models without
- * `supportedEfforts` so hosts do not pass `--effort` to them. When a caller
- * passes a legacy suffixed slug together with a different `config.effort`,
- * `resolveAgyModelAndEffort` strips the conflicting suffix so `agy` resolves
- * the requested effort instead of failing.
+ * Grouping confirmed effort variants under their base model gives callers one
+ * uniform `(model, supportedEfforts)` shape across providers, discovers
+ * per-model levels such as `xhigh` automatically, and leaves non-effort models
+ * without `supportedEfforts` so hosts do not pass `--effort` to them.
  */
 import type { ProviderModel } from "../../types.js";
 
@@ -75,13 +72,51 @@ function splitAgyDisplayName(name: string): { baseName: string; effort: Antigrav
   return baseName ? { baseName, effort } : null;
 }
 
+function mergeFields(target: ProviderModel, source: Partial<ProviderModel>, overwrite: boolean): void {
+  const targetRec = target as unknown as Record<string, unknown>;
+  for (const [key, value] of Object.entries(source)) {
+    if (key === "id" || key === "name" || key === "supportedEfforts" || value === undefined) continue;
+    if (overwrite || targetRec[key] === undefined) {
+      targetRec[key] = value;
+    }
+  }
+}
+
+/**
+ * Deduplicate raw catalog rows by id while keeping first-seen order. When an
+ * earlier row had no display name (`name === id`) and a later duplicate carries
+ * one, upgrade the entry in place so classification does not depend on row order.
+ */
+export function dedupeAntigravityRows(rawModels: ProviderModel[]): ProviderModel[] {
+  const byId = new Map<string, ProviderModel>();
+  for (const row of rawModels) {
+    const existing = byId.get(row.id);
+    if (!existing) {
+      byId.set(row.id, {
+        ...row,
+        ...(row.supportedEfforts?.length ? { supportedEfforts: [...row.supportedEfforts] } : {}),
+      });
+      continue;
+    }
+    if (existing.name === existing.id && row.name !== row.id) {
+      existing.name = row.name;
+    }
+    if (row.supportedEfforts?.length) {
+      existing.supportedEfforts = [...new Set([...(existing.supportedEfforts ?? []), ...row.supportedEfforts])];
+    }
+    mergeFields(existing, row, false);
+  }
+  return [...byId.values()];
+}
+
 type ClassifiedEntry =
+  | { kind: "structured-base"; model: ProviderModel }
   | { kind: "variant"; baseId: string; baseName: string; effort: AntigravityEffort; model: ProviderModel }
   | { kind: "bare-candidate"; baseId: string; effort: AntigravityEffort; model: ProviderModel }
   | { kind: "standalone"; model: ProviderModel };
 
 function classifyEntry(model: ProviderModel): ClassifiedEntry {
-  if (model.supportedEfforts?.length) return { kind: "standalone", model };
+  if (model.supportedEfforts?.length) return { kind: "structured-base", model };
   const slug = splitAgyModelSlug(model.id);
   if (!slug) return { kind: "standalone", model };
   if (model.name !== model.id) {
@@ -95,46 +130,44 @@ function classifyEntry(model: ProviderModel): ClassifiedEntry {
 }
 
 /**
- * Group effort-suffixed `agy models` rows under their base model id, attaching
- * sorted `supportedEfforts`. Models without effort variants keep their exact id
- * and omit `supportedEfforts`.
+ * Group confirmed effort-suffixed `agy models` rows under their base model id,
+ * attaching sorted `supportedEfforts`. Models without confirmed effort variants
+ * keep their exact id and omit `supportedEfforts`.
  */
 export function groupAntigravityModels(rawModels: ProviderModel[]): ProviderModel[] {
-  const classified = rawModels.map(classifyEntry);
+  const classified = dedupeAntigravityRows(rawModels).map(classifyEntry);
 
   const confirmedBases = new Set<string>();
-  const bareEffortsByBase = new Map<string, Set<string>>();
   for (const entry of classified) {
-    if (entry.kind === "variant") {
-      confirmedBases.add(entry.baseId);
-    } else if (entry.kind === "bare-candidate") {
-      let set = bareEffortsByBase.get(entry.baseId);
-      if (!set) {
-        set = new Set<string>();
-        bareEffortsByBase.set(entry.baseId, set);
-      }
-      set.add(entry.effort);
-    }
+    if (entry.kind === "structured-base") confirmedBases.add(entry.model.id);
+    else if (entry.kind === "variant") confirmedBases.add(entry.baseId);
   }
 
-  const grouped = new Map<string, { model: ProviderModel; efforts: Set<string> }>();
+  const grouped = new Map<string, { model: ProviderModel; efforts: Set<string>; hasExplicitBase: boolean }>();
 
   const upsert = (
     id: string,
     name: string,
-    extra: Partial<ProviderModel>,
+    metadata: Partial<ProviderModel>,
     effortsToAdd: Iterable<string>,
+    explicitBase: boolean,
   ): void => {
     let record = grouped.get(id);
     if (!record) {
-      record = { model: { ...extra, id, name }, efforts: new Set<string>() };
+      const model: ProviderModel = { id, name };
+      mergeFields(model, metadata, true);
+      record = { model, efforts: new Set<string>(), hasExplicitBase: explicitBase };
       grouped.set(id, record);
     } else {
-      if (record.model.name === record.model.id && name !== id) {
-        record.model.name = name;
-      }
-      if (!record.model.defaultEffort && extra.defaultEffort) {
-        record.model.defaultEffort = extra.defaultEffort;
+      if (explicitBase) {
+        if (name !== id) record.model.name = name;
+        mergeFields(record.model, metadata, true);
+        record.hasExplicitBase = true;
+      } else {
+        if (!record.hasExplicitBase && record.model.name === record.model.id && name !== id) {
+          record.model.name = name;
+        }
+        mergeFields(record.model, metadata, false);
       }
     }
     for (const effort of effortsToAdd) {
@@ -143,19 +176,20 @@ export function groupAntigravityModels(rawModels: ProviderModel[]): ProviderMode
   };
 
   for (const entry of classified) {
-    if (entry.kind === "variant") {
-      upsert(entry.baseId, entry.baseName, {}, [entry.effort]);
+    if (entry.kind === "structured-base") {
+      upsert(entry.model.id, entry.model.name, entry.model, entry.model.supportedEfforts ?? [], true);
       continue;
     }
-    if (entry.kind === "bare-candidate") {
-      const promote = confirmedBases.has(entry.baseId) || (bareEffortsByBase.get(entry.baseId)?.size ?? 0) >= 2;
-      if (promote) {
-        upsert(entry.baseId, entry.baseId, {}, [entry.effort]);
-        continue;
-      }
+    if (entry.kind === "variant") {
+      upsert(entry.baseId, entry.baseName, entry.model, [entry.effort], false);
+      continue;
     }
-    const { supportedEfforts, ...rest } = entry.model;
-    upsert(entry.model.id, entry.model.name, rest, supportedEfforts ?? []);
+    if (entry.kind === "bare-candidate" && confirmedBases.has(entry.baseId)) {
+      upsert(entry.baseId, entry.baseId, entry.model, [entry.effort], false);
+      continue;
+    }
+    const isExplicitBase = confirmedBases.has(entry.model.id);
+    upsert(entry.model.id, entry.model.name, entry.model, entry.model.supportedEfforts ?? [], isExplicitBase);
   }
 
   const models: ProviderModel[] = [];
@@ -164,29 +198,4 @@ export function groupAntigravityModels(rawModels: ProviderModel[]): ProviderMode
     models.push(sorted.length > 0 ? { ...model, supportedEfforts: sorted } : model);
   }
   return models;
-}
-
-/**
- * Resolve `--model` and `--effort` for `agy`.
- *
- * `agy` rejects a suffixed model slug paired with a different `--effort`
- * (`--model gemini-4-neon-high conflicts with --effort=xhigh`). When a caller
- * passes a suffixed slug together with a different effort, strip the suffix so
- * `agy` resolves the requested effort on that model family. A suffixed slug
- * alone (no effort) or paired with its matching effort stays verbatim.
- */
-export function resolveAgyModelAndEffort(
-  model: string | null,
-  effort: string | null | undefined,
-): { model: string | null; effort: string | null } {
-  const cleanModel = model?.trim() || null;
-  const cleanEffort = effort?.trim() || null;
-  if (!cleanModel || !cleanEffort) {
-    return { model: cleanModel, effort: cleanEffort };
-  }
-  const split = splitAgyModelSlug(cleanModel);
-  if (split && split.effort !== cleanEffort) {
-    return { model: split.baseId, effort: cleanEffort };
-  }
-  return { model: cleanModel, effort: cleanEffort };
 }

@@ -63,15 +63,13 @@ export function parseAntigravityModels(output: string): ProviderModel[] {
   const json = trimmed.startsWith("{") || trimmed.startsWith("[") ? fromJson(trimmed) : null;
   if (json?.length) return json;
 
-  const seen = new Set<string>();
   const models: ProviderModel[] = [];
   for (const raw of trimmed.split(/\r?\n/)) {
     const line = raw.replace(/^\s*(?:[*•>-]|→)\s*/, "").trim();
     if (!line || /^(?:available\s+)?models?:?$/i.test(line) || /^fetching\b/i.test(line) || line === "...") continue;
     const match = line.match(/^([A-Za-z0-9][\w./:-]*)(?:\s{2,}|\t+)(.+)$/) ?? line.match(/^([A-Za-z0-9][\w./:-]*)$/);
     const id = match?.[1];
-    if (!id || seen.has(id) || /^(?:error|warning|usage)$/i.test(id)) continue;
-    seen.add(id);
+    if (!id || /^(?:error|warning|usage)$/i.test(id)) continue;
     const name = match?.[2]?.replace(/\s*\((?:current|default|selected)\)\s*$/i, "").trim();
     models.push({ id, name: name || id });
   }
