@@ -73,12 +73,14 @@ describe("antigravity effort grouping", () => {
   it("produces identical grouping regardless of duplicate text row order", () => {
     const bareFirst = parseAntigravityModels("neon-high\nother-model\tOther\nneon-high\tNeon (High)\n");
     const labeledFirst = parseAntigravityModels("neon-high\tNeon (High)\nother-model\tOther\nneon-high\n");
+    const untaggedNameFirst = parseAntigravityModels("neon-high\tNeon\nother-model\tOther\nneon-high\tNeon (High)\n");
     const expected = [
       { id: "neon", name: "Neon", supportedEfforts: ["high"] },
       { id: "other-model", name: "Other" },
     ];
     expect(bareFirst).toEqual(expected);
     expect(labeledFirst).toEqual(expected);
+    expect(untaggedNameFirst).toEqual(expected);
   });
 
   it("merges mixed JSON catalogs cleanly and lets structured base rows take precedence", () => {
@@ -86,10 +88,28 @@ describe("antigravity effort grouping", () => {
       models: [
         { slug: "neon", display_name: "Neon", supported_efforts: ["high"] },
         "neon-high",
-        "neon-xhigh",
       ],
     }))).toEqual([
-      { id: "neon", name: "Neon", supportedEfforts: ["high", "xhigh"] },
+      { id: "neon", name: "Neon", supportedEfforts: ["high"] },
+    ]);
+
+    expect(parseAntigravityModels(JSON.stringify({
+      models: [
+        { slug: "gemini-4-carbon", display_name: "Gemini 4 Carbon", supported_efforts: ["low", "medium", "high"] },
+        "gemini-4-carbon-xhigh",
+      ],
+    }))).toEqual([
+      { id: "gemini-4-carbon", name: "Gemini 4 Carbon", supportedEfforts: ["low", "medium", "high"] },
+      { id: "gemini-4-carbon-xhigh", name: "gemini-4-carbon-xhigh" },
+    ]);
+
+    expect(parseAntigravityModels(JSON.stringify({
+      models: [
+        { slug: "neon", supported_efforts: ["high"] },
+        { slug: "neon-high", display_name: "Neon (High)", supported_efforts: ["high"] },
+      ],
+    }))).toEqual([
+      { id: "neon", name: "Neon", supportedEfforts: ["high"] },
     ]);
 
     expect(parseAntigravityModels(JSON.stringify({

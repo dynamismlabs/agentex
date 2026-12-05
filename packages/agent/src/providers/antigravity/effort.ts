@@ -72,6 +72,12 @@ function splitAgyDisplayName(name: string): { baseName: string; effort: Antigrav
   return baseName ? { baseName, effort } : null;
 }
 
+function hasMatchingEffortLabel(id: string, name: string): boolean {
+  const slug = splitAgyModelSlug(id);
+  if (!slug || name === id) return false;
+  return splitAgyDisplayName(name)?.effort === slug.effort;
+}
+
 function mergeFields(target: ProviderModel, source: Partial<ProviderModel>, overwrite: boolean): void {
   const targetRec = target as unknown as Record<string, unknown>;
   for (const [key, value] of Object.entries(source)) {
@@ -83,9 +89,9 @@ function mergeFields(target: ProviderModel, source: Partial<ProviderModel>, over
 }
 
 /**
- * Deduplicate raw catalog rows by id while keeping first-seen order. When an
- * earlier row had no display name (`name === id`) and a later duplicate carries
- * one, upgrade the entry in place so classification does not depend on row order.
+ * Deduplicate raw catalog rows by id while keeping first-seen order. Prefer a
+ * display name with a matching effort tag over an untagged name, and any
+ * display name over a bare id, so classification does not depend on row order.
  */
 export function dedupeAntigravityRows(rawModels: ProviderModel[]): ProviderModel[] {
   const byId = new Map<string, ProviderModel>();
@@ -98,7 +104,10 @@ export function dedupeAntigravityRows(rawModels: ProviderModel[]): ProviderModel
       });
       continue;
     }
-    if (existing.name === existing.id && row.name !== row.id) {
+    const upgradeName =
+      (existing.name === existing.id && row.name !== row.id)
+      || (!hasMatchingEffortLabel(existing.id, existing.name) && hasMatchingEffortLabel(row.id, row.name));
+    if (upgradeName) {
       existing.name = row.name;
     }
     if (row.supportedEfforts?.length) {
@@ -116,17 +125,20 @@ type ClassifiedEntry =
   | { kind: "standalone"; model: ProviderModel };
 
 function classifyEntry(model: ProviderModel): ClassifiedEntry {
-  if (model.supportedEfforts?.length) return { kind: "structured-base", model };
   const slug = splitAgyModelSlug(model.id);
-  if (!slug) return { kind: "standalone", model };
-  if (model.name !== model.id) {
-    const display = splitAgyDisplayName(model.name);
-    if (display && display.effort === slug.effort) {
-      return { kind: "variant", baseId: slug.baseId, baseName: display.baseName, effort: slug.effort, model };
-    }
-    return { kind: "standalone", model };
+  const display = slug && model.name !== model.id ? splitAgyDisplayName(model.name) : null;
+  const isMatchingVariant = Boolean(slug && display && display.effort === slug.effort);
+  const efforts = model.supportedEfforts?.length ? model.supportedEfforts : null;
+  if (efforts && !(isMatchingVariant && efforts.every((effort) => effort === slug!.effort))) {
+    return { kind: "structured-base", model };
   }
-  return { kind: "bare-candidate", baseId: slug.baseId, effort: slug.effort, model };
+  if (isMatchingVariant) {
+    return { kind: "variant", baseId: slug!.baseId, baseName: display!.baseName, effort: slug!.effort, model };
+  }
+  if (slug && model.name === model.id) {
+    return { kind: "bare-candidate", baseId: slug.baseId, effort: slug.effort, model };
+  }
+  return { kind: "standalone", model };
 }
 
 /**
@@ -138,12 +150,22 @@ export function groupAntigravityModels(rawModels: ProviderModel[]): ProviderMode
   const classified = dedupeAntigravityRows(rawModels).map(classifyEntry);
 
   const confirmedBases = new Set<string>();
+  const explicitBaseEfforts = new Map<string, Set<string>>();
   for (const entry of classified) {
-    if (entry.kind === "structured-base") confirmedBases.add(entry.model.id);
-    else if (entry.kind === "variant") confirmedBases.add(entry.baseId);
+    if (entry.kind === "structured-base") {
+      confirmedBases.add(entry.model.id);
+      let set = explicitBaseEfforts.get(entry.model.id);
+      if (!set) {
+        set = new Set<string>();
+        explicitBaseEfforts.set(entry.model.id, set);
+      }
+      for (const effort of entry.model.supportedEfforts ?? []) set.add(effort);
+    } else if (entry.kind === "variant") {
+      confirmedBases.add(entry.baseId);
+    }
   }
 
-  const grouped = new Map<string, { model: ProviderModel; efforts: Set<string>; hasExplicitBase: boolean }>();
+  const grouped = new Map<string, { model: ProviderModel; efforts: Set<string> }>();
 
   const upsert = (
     id: string,
@@ -156,19 +178,16 @@ export function groupAntigravityModels(rawModels: ProviderModel[]): ProviderMode
     if (!record) {
       const model: ProviderModel = { id, name };
       mergeFields(model, metadata, true);
-      record = { model, efforts: new Set<string>(), hasExplicitBase: explicitBase };
+      record = { model, efforts: new Set<string>() };
       grouped.set(id, record);
+    } else if (explicitBase) {
+      if (name !== id) record.model.name = name;
+      mergeFields(record.model, metadata, true);
     } else {
-      if (explicitBase) {
-        if (name !== id) record.model.name = name;
-        mergeFields(record.model, metadata, true);
-        record.hasExplicitBase = true;
-      } else {
-        if (!record.hasExplicitBase && record.model.name === record.model.id && name !== id) {
-          record.model.name = name;
-        }
-        mergeFields(record.model, metadata, false);
+      if (record.model.name === record.model.id && name !== id) {
+        record.model.name = name;
       }
+      mergeFields(record.model, metadata, false);
     }
     for (const effort of effortsToAdd) {
       record.efforts.add(effort);
@@ -184,9 +203,13 @@ export function groupAntigravityModels(rawModels: ProviderModel[]): ProviderMode
       upsert(entry.baseId, entry.baseName, entry.model, [entry.effort], false);
       continue;
     }
-    if (entry.kind === "bare-candidate" && confirmedBases.has(entry.baseId)) {
-      upsert(entry.baseId, entry.baseId, entry.model, [entry.effort], false);
-      continue;
+    if (entry.kind === "bare-candidate") {
+      const explicitEfforts = explicitBaseEfforts.get(entry.baseId);
+      const canFold = explicitEfforts ? explicitEfforts.has(entry.effort) : confirmedBases.has(entry.baseId);
+      if (canFold) {
+        upsert(entry.baseId, entry.baseId, entry.model, [entry.effort], false);
+        continue;
+      }
     }
     const isExplicitBase = confirmedBases.has(entry.model.id);
     upsert(entry.model.id, entry.model.name, entry.model, entry.model.supportedEfforts ?? [], isExplicitBase);
