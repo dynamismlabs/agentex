@@ -96,6 +96,23 @@ describe("executeAntigravityProvider", () => {
     expect(result.usage).toHaveProperty("gemini-3.1-pro-high");
   });
 
+  it("passes custom model keys ending in an effort word verbatim alongside --effort", async () => {
+    const dir = await tempDir();
+    const argsFile = path.join(dir, "args.jsonl");
+    await run({
+      cwd: dir,
+      model: "qwen-max",
+      env: { MOCK_DUMP_ARGS_TO: argsFile },
+      config: { effort: "high" },
+    });
+    const [args] = await readJsonLines<string[]>(argsFile);
+    expect(args).toEqual([
+      "--input-format", "stream-json", "--output-format", "stream-json",
+      "--model", "qwen-max",
+      "--effort", "high",
+    ]);
+  });
+
   it("plan mode wins over skipPermissions and the default mode adds no flag", async () => {
     const dir = await tempDir();
     const argsFile = path.join(dir, "args.jsonl");

@@ -2,6 +2,7 @@ import type { AgentMode, ListModelsOptions, ListModesOptions, ProviderModel } fr
 import { buildEnv, ensurePathInEnv } from "../../utils/env.js";
 import { withModelCache } from "../../utils/model-cache.js";
 import { runChildProcess } from "../../utils/process.js";
+import { groupAntigravityModels } from "./effort.js";
 import { isAgyAuthRequired } from "./parse.js";
 import { ANTIGRAVITY_MODES, AGY_SIGN_IN_MESSAGE, findAgyBinary } from "./runtime.js";
 
@@ -9,19 +10,42 @@ function rec(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item === "string" && item.trim()) {
+      seen.add(item.trim());
+    } else if (item && typeof item === "object") {
+      const effort = rec(item)["effort"];
+      if (typeof effort === "string" && effort.trim()) seen.add(effort.trim());
+    }
+  }
+  return [...seen];
+}
+
 function fromJson(output: string): ProviderModel[] | null {
   try {
     const parsed = JSON.parse(output) as unknown;
     const list = Array.isArray(parsed) ? parsed : rec(parsed)["models"];
     if (!Array.isArray(list)) return null;
-    return list.map((value) => {
+    const raw = list.map((value): ProviderModel => {
       if (typeof value === "string") return { id: value, name: value };
       const model = rec(value);
       const id = [model["slug"], model["id"], model["model"]].find((v): v is string => typeof v === "string" && v.length > 0) ?? "";
       const name = [model["display_name"], model["displayName"], model["name"], model["label"]]
         .find((v): v is string => typeof v === "string" && v.length > 0);
-      return { id, name: name ?? id };
+      const supportedEfforts = stringList(model["supportedEfforts"] ?? model["supported_efforts"]);
+      const defaultEffort = [model["defaultEffort"], model["default_effort"]]
+        .find((v): v is string => typeof v === "string" && v.trim().length > 0)?.trim();
+      return {
+        id,
+        name: name ?? id,
+        ...(supportedEfforts.length ? { supportedEfforts } : {}),
+        ...(defaultEffort ? { defaultEffort } : {}),
+      };
     }).filter((model) => model.id);
+    return groupAntigravityModels(raw);
   } catch {
     return null;
   }
@@ -29,8 +53,9 @@ function fromJson(output: string): ProviderModel[] | null {
 
 /**
  * Parse `agy models`. The JSON form is preferred when a build supports it;
- * the text form is one model per line: a slug, two or more spaces, then the
- * display name, for example `gemini-3.1-pro-high     Gemini 3.1 Pro (High)`.
+ * the text form is one model per line: a slug, two or more spaces or a tab,
+ * then the display name, for example `gemini-4-neon-high     Gemini 4 Neon (High)`.
+ * Effort-suffixed rows are grouped under their base model with `supportedEfforts`.
  */
 export function parseAntigravityModels(output: string): ProviderModel[] {
   const trimmed = output.trim();
@@ -38,19 +63,17 @@ export function parseAntigravityModels(output: string): ProviderModel[] {
   const json = trimmed.startsWith("{") || trimmed.startsWith("[") ? fromJson(trimmed) : null;
   if (json?.length) return json;
 
-  const seen = new Set<string>();
   const models: ProviderModel[] = [];
   for (const raw of trimmed.split(/\r?\n/)) {
     const line = raw.replace(/^\s*(?:[*•>-]|→)\s*/, "").trim();
     if (!line || /^(?:available\s+)?models?:?$/i.test(line) || /^fetching\b/i.test(line) || line === "...") continue;
     const match = line.match(/^([A-Za-z0-9][\w./:-]*)(?:\s{2,}|\t+)(.+)$/) ?? line.match(/^([A-Za-z0-9][\w./:-]*)$/);
     const id = match?.[1];
-    if (!id || seen.has(id) || /^(?:error|warning|usage)$/i.test(id)) continue;
-    seen.add(id);
+    if (!id || /^(?:error|warning|usage)$/i.test(id)) continue;
     const name = match?.[2]?.replace(/\s*\((?:current|default|selected)\)\s*$/i, "").trim();
     models.push({ id, name: name || id });
   }
-  return models;
+  return groupAntigravityModels(models);
 }
 
 export async function listAntigravityModels(options: ListModelsOptions = {}): Promise<ProviderModel[]> {
