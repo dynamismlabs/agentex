@@ -43,7 +43,10 @@ async function identityKey(provider: string, identity: ModelCacheIdentity): Prom
  * `cacheTtlMs` of 0 (or undefined) forces a fresh load and refreshes the entry,
  * which is how callers implement an explicit "refresh catalog" action.
  * Rejections are never cached: a discovery failure is usually a transient
- * "CLI is mid-upgrade" and should not pin an error for the whole window.
+ * "CLI is mid-upgrade" and should not pin an error for the whole window. An
+ * empty catalog is not cached either: it means the source had not loaded yet
+ * (an OpenCode server answers its first request with no models), and pinning
+ * it would refuse every model for the whole window.
  */
 export async function withModelCache<T>(
   provider: string,
@@ -58,7 +61,7 @@ export async function withModelCache<T>(
     if (hit && hit.expiresAt > Date.now()) return hit.value as T;
   }
   const value = await load();
-  if (ttl > 0) store.set(key, { expiresAt: Date.now() + ttl, value });
+  if (ttl > 0 && !(Array.isArray(value) && value.length === 0)) store.set(key, { expiresAt: Date.now() + ttl, value });
   else store.delete(key);
   return value;
 }

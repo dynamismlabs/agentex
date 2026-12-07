@@ -17,7 +17,7 @@ import { createOpenCodeSession } from "../../../src/providers/opencode/http-sess
 import { terminalOutcome } from "../../../src/providers/opencode/event-parse.js";
 import { parseOpenCodeJsonl, parseOpenCodeStreamLine } from "../../../src/providers/opencode/parse.js";
 import { executeOpenCodeProvider } from "../../../src/providers/opencode/execute.js";
-import { isOpenCodeV2Binary, normalizeV2MessageToEnvelope, parseMajorVersion } from "../../../src/providers/opencode/v2.js";
+import { ensureV2IntegrationsReady, isOpenCodeV2Binary, normalizeV2MessageToEnvelope, parseMajorVersion } from "../../../src/providers/opencode/v2.js";
 
 const tempDirs: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -244,6 +244,83 @@ describe("OpenCode v2 server, probe, discovery & modes", () => {
     const report = await probeOpenCodeCapabilities({ cwd, config: { command: bin } });
     expect(report.capabilities.modes?.supported).toBe(true);
     expect(report.capabilities.planMode?.supported).toBe(true);
+  });
+
+  it("waits for a cold catalog, plugin providers included, before listing models", async () => {
+    // OpenCode 2.4.1 builds its catalog on the first request it gets, so that
+    // request sees nothing. Integrations and the built-in providers' models fill
+    // in a few hundred ms later, and plugin providers arrive with their sign-in
+    // methods up to about 1.6 s after that.
+    let loadStartedAt: number | null = null;
+    const stage = (): 0 | 1 | 2 => {
+      if (loadStartedAt === null) {
+        loadStartedAt = Date.now();
+        return 0;
+      }
+      const elapsed = Date.now() - loadStartedAt;
+      return elapsed >= 1_700 ? 2 : elapsed >= 300 ? 1 : 0;
+    };
+    const send = (res: http.ServerResponse, data: unknown[]) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data }));
+    };
+    const { baseUrl } = await startFakeOpenCodeV2Server({
+      handle: (req, res) => {
+        const loaded = stage();
+        const builtIn = loaded >= 1;
+        const plugins = loaded === 2;
+        if (req.url === "/api/integration") {
+          send(res, [
+            ...(builtIn ? [{ id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }] }] : []),
+            ...(plugins ? [{ id: "opencode", name: "OpenCode Zen", methods: [{ id: "oauth", type: "oauth", label: "Sign in" }] }] : []),
+          ]);
+          return;
+        }
+        if (req.url === "/api/provider") {
+          send(res, [
+            ...(builtIn ? [{ id: "anthropic", name: "Anthropic" }] : []),
+            ...(plugins ? [{ id: "opencode", name: "OpenCode Zen" }] : []),
+          ]);
+          return;
+        }
+        if (req.url === "/api/model") {
+          send(res, [
+            ...(builtIn ? [{ id: "claude-opus-5-5", providerID: "anthropic", type: "chat", name: "Claude Opus 5.5" }] : []),
+            ...(plugins ? [{ id: "zen-coder", providerID: "opencode", type: "chat", name: "Zen Coder" }] : []),
+          ]);
+          return;
+        }
+        res.writeHead(404).end();
+      },
+    });
+
+    const bin = createFakeV2Script(baseUrl);
+    const models = await listOpenCodeModels({ cwd: makeTempDir("oc-cold-models-"), config: { command: bin } });
+    expect(models.map((model) => [model.id, model.providerName])).toEqual([
+      ["anthropic/claude-opus-5-5", "Anthropic"],
+      ["opencode/zen-coder", "OpenCode Zen"],
+    ]);
+  });
+
+  it("checks integrations again after a wait that gave up, and remembers one that settled", async () => {
+    let calls = 0;
+    let failing = true;
+    const client = {
+      async json<T>(): Promise<T> {
+        calls += 1;
+        if (failing) throw new Error("still starting");
+        return { data: [{ id: "opencode", methods: [{ id: "oauth", type: "oauth" }] }] } as T;
+      },
+    };
+    await ensureV2IntegrationsReady(client, 1);
+    expect(calls).toBe(1);
+
+    failing = false;
+    await ensureV2IntegrationsReady(client, 1);
+    const settledAfter = calls;
+    expect(settledAfter).toBeGreaterThan(1);
+    await ensureV2IntegrationsReady(client, 1);
+    expect(calls).toBe(settledAfter);
   });
 
   it("probes v2 capabilities, models, and modes", async () => {
