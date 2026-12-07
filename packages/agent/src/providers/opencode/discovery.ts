@@ -1,6 +1,6 @@
 import type { ListModelsOptions, ProviderModel } from "../../types.js";
 import { acquireOpenCodeRuntime } from "./runtime.js";
-import { rec, serverApiVersion, v2DataArray } from "./v2.js";
+import { ensureV2IntegrationsReady, rec, serverApiVersion, v2DataArray } from "./v2.js";
 import { withModelCache } from "../../utils/model-cache.js";
 import { splitOpenCodeVariants } from "./effort.js";
 
@@ -126,6 +126,11 @@ export async function listOpenCodeModels(options: ListModelsOptions = {}): Promi
     const runtime = await acquireOpenCodeRuntime(options);
     try {
       if (serverApiVersion(runtime.server) === 2) {
+        // OpenCode loads its catalog on the first request it gets, so a new
+        // server answers that request with no models. Integrations fill in the
+        // same moment as the built-in providers' models, and plugin providers
+        // fill in with their sign-in methods, so wait for both.
+        await ensureV2IntegrationsReady(runtime.server.client);
         const [modelsPayload, providersPayload] = await Promise.all([
           runtime.server.client.json<unknown>("/api/model"),
           runtime.server.client.json<unknown>("/api/provider").catch(() => []),

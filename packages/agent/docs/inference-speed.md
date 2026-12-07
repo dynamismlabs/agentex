@@ -88,7 +88,8 @@ those inputs and hash credential values rather than keeping them in the key.
 Native credential-file metadata also participates, so an in-place login change
 does not reuse the previous account's catalog. OS keychain changes are not
 observed by this file fingerprint. Use `cacheTtlMs: 0` to refresh; the native CLI
-may still maintain its own catalog cache.
+may still maintain its own catalog cache. An empty catalog and a failed discovery
+are never cached, so the next call asks again.
 
 Claude offers Fast for the supported Opus families (5.5, 5, 4.8), including the
 `opus` and `opus[1m]` aliases and their endpoint/environment mappings. An implicit model, Sonnet,

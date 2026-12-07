@@ -34,6 +34,21 @@ describe("OpenCode authenticated server lifecycle", () => {
     expect(await eventuallyUnavailable(`${url}/global/health`)).toBe(true);
   });
 
+  it("starts each server on an explicit free loopback port, never 0", async () => {
+    const first = await acquireOpenCodeServer(process.execPath, [MOCK_SERVER], env, process.cwd());
+    const second = await acquireOpenCodeServer(process.execPath, [MOCK_SERVER], env, path.dirname(process.cwd()));
+    try {
+      const ports = [first, second].map((handle) => Number(new URL(handle.client.baseUrl).port));
+      expect(ports.every((port) => port > 0)).toBe(true);
+      expect(ports[0]).not.toBe(ports[1]);
+    } finally {
+      await first.retire({ force: true });
+      first.release();
+      await second.retire({ force: true });
+      second.release();
+    }
+  });
+
   it("retires a runtime generation and marks existing handles stale", async () => {
     const handle = await acquireOpenCodeServer(process.execPath, [MOCK_SERVER], env, process.cwd());
     expect(handle.isCurrent()).toBe(true);

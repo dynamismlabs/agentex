@@ -177,7 +177,13 @@ export function isV2AbortedError(rawError: unknown): boolean {
 
 const DEFAULT_AGENT_WARMUP_DELAYS_MS = [50, 100, 150, 250, 400, 500, 500, 500];
 const DEFAULT_INTEGRATION_SETTLE_DELAY_MS = 180;
-const MAX_INTEGRATION_SETTLE_POLLS = 6;
+/**
+ * Plugin providers (OpenCode's own, sign-in plugins) register after the
+ * built-in catalog: 0.1 to 1.6 s later in OpenCode 2.4.1 cold starts on a
+ * Mac mini. Settling ends as soon as they appear, so this only bounds a server
+ * whose plugins never register.
+ */
+const INTEGRATION_SETTLE_BUDGET_MS = 4_000;
 const v2IntegrationsReady = new WeakMap<object, Promise<void>>();
 
 /**
@@ -221,7 +227,12 @@ function hasV2PluginAuthMethods(items: unknown[]): boolean {
 /**
  * Wait once per v2 server client for `/api/integration` to populate and for
  * auth plugins (OAuth/form methods) to finish registering before reading or
- * starting upstream provider auth flows.
+ * starting upstream provider auth flows, or reading the model catalog.
+ *
+ * OpenCode builds its catalog when a server gets its first request, so every
+ * new server starts empty, however long it has been listening. A wait that
+ * gives up (no integrations, or the endpoint fails) is not remembered, so the
+ * next caller checks again instead of reading a catalog that never loaded.
  */
 export async function ensureV2IntegrationsReady(
   client: { json<T>(path: string): Promise<T> },
@@ -230,12 +241,12 @@ export async function ensureV2IntegrationsReady(
   const existing = v2IntegrationsReady.get(client);
   if (existing) return existing;
 
-  const ready = (async () => {
+  const settled = (async (): Promise<boolean> => {
     let items: unknown[];
     try {
       items = v2DataArray(await client.json<unknown>("/api/integration"));
     } catch {
-      return;
+      return false;
     }
     for (const delay of DEFAULT_AGENT_WARMUP_DELAYS_MS) {
       if (items.length > 0) break;
@@ -243,18 +254,19 @@ export async function ensureV2IntegrationsReady(
       try {
         items = v2DataArray(await client.json<unknown>("/api/integration"));
       } catch {
-        return;
+        return false;
       }
     }
-    if (items.length === 0) return;
+    if (items.length === 0) return false;
 
     let prevSig = v2IntegrationsSignature(items);
-    for (let i = 0; i < MAX_INTEGRATION_SETTLE_POLLS; i += 1) {
+    const settleUntil = Date.now() + INTEGRATION_SETTLE_BUDGET_MS;
+    while (Date.now() < settleUntil) {
       await new Promise((resolve) => setTimeout(resolve, settleDelayMs));
       try {
         items = v2DataArray(await client.json<unknown>("/api/integration"));
       } catch {
-        return;
+        return true;
       }
       const nextSig = v2IntegrationsSignature(items);
       // Do not treat an intermediate fallback catalog (without OAuth/form plugin
@@ -262,8 +274,12 @@ export async function ensureV2IntegrationsReady(
       if (nextSig === prevSig && hasV2PluginAuthMethods(items)) break;
       prevSig = nextSig;
     }
+    return true;
   })();
 
+  const ready = settled.then((ok) => {
+    if (!ok && v2IntegrationsReady.get(client) === ready) v2IntegrationsReady.delete(client);
+  });
   v2IntegrationsReady.set(client, ready);
   return ready;
 }

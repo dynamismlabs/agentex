@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { createServer } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { killProcessTree } from "../../utils/process.js";
@@ -116,6 +117,23 @@ async function waitForHealth(
   throw new Error("opencode serve failed authenticated health check within 10s");
 }
 
+/** Native versions can interpret --port 0 as their fixed default. Choose an
+ * explicit free loopback port so separate Home processes never attach to each other. */
+async function availableServerPort(): Promise<number> {
+  const socket = createServer();
+  return new Promise((resolve, reject) => {
+    socket.once("error", reject);
+    socket.listen(0, "127.0.0.1", () => {
+      const address = socket.address();
+      socket.close((error) => {
+        if (error) reject(error);
+        else if (!address || typeof address === "string") reject(new Error("No loopback port was assigned"));
+        else resolve(address.port);
+      });
+    });
+  });
+}
+
 async function startServer(
   key: string,
   generation: number,
@@ -124,10 +142,11 @@ async function startServer(
   env: Record<string, string>,
   cwd: string,
 ): Promise<PooledServer> {
+  const port = await availableServerPort();
   const password = randomBytes(32).toString("base64url");
   const proc = spawn(
     binary,
-    [...prefixArgs, "serve", "--port", "0", "--hostname", "127.0.0.1"],
+    [...prefixArgs, "serve", "--port", String(port), "--hostname", "127.0.0.1"],
     {
       cwd,
       env: { ...env, OPENCODE_SERVER_PASSWORD: password },

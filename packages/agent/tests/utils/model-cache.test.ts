@@ -61,6 +61,15 @@ describe("withModelCache", () => {
     expect(await withModelCache("claude", {}, 60_000, load)).toBe("ok");
   });
 
+  it("never caches an empty catalog, so a source that had not loaded is asked again", async () => {
+    let calls = 0;
+    const load = async () => (++calls === 1 ? [] : ["model"]);
+    expect(await withModelCache("opencode", {}, 60_000, load)).toEqual([]);
+    expect(await withModelCache("opencode", {}, 60_000, load)).toEqual(["model"]);
+    expect(await withModelCache("opencode", {}, 60_000, load)).toEqual(["model"]);
+    expect(calls).toBe(2);
+  });
+
   it("clears one provider without evicting the others", async () => {
     const { state, load } = counter();
     await withModelCache("claude", {}, 60_000, load);
