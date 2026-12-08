@@ -1,4 +1,5 @@
 import { observeExecution } from "../../telemetry/integration.js";
+import { withOpenCodePlanTool } from "./plan-tool.js";
 import * as path from "node:path";
 import type { ExecutionContext, ExecutionResult } from "../../types.js";
 import { findBinary } from "../../utils/binary.js";
@@ -94,8 +95,10 @@ async function executeOpenCodeProviderInner(ctx: ExecutionContext): Promise<Exec
   }
 
   // 3. Build env
-  const baseEnv = buildEnv(ctx.env);
-  ensurePathInEnv(baseEnv);
+  const ambientEnv = buildEnv(ctx.env);
+  ensurePathInEnv(ambientEnv);
+  // OpenCode 2 ships `todowrite` switched off; `planTools` turns it on.
+  const baseEnv = config.planTools ? withOpenCodePlanTool(ambientEnv) : ambientEnv;
 
   // 3. Resolve instructions
   ctx.onLifecycle?.({ phase: "preparing", step: "instructions" });

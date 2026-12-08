@@ -51,6 +51,11 @@ function assertServerNames(servers: McpServerConfig[]): void {
   }
 }
 
+/** The caller's `OPENCODE_CONFIG_CONTENT` as an object, or `{}` when unset. Throws on content OpenCode itself would reject. */
+export function openCodeInlineConfig(env: Record<string, string>): Record<string, unknown> {
+  return inlineConfig(env);
+}
+
 function inlineConfig(env: Record<string, string>): Record<string, unknown> {
   const existing = env["OPENCODE_CONFIG_CONTENT"];
   if (existing === undefined || existing.trim() === "") return {};

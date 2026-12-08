@@ -334,6 +334,7 @@ interface ProviderConfig {
   mode?: string;                    // cursor, antigravity: --mode <mode>; not for plan mode
   modeId?: string;                  // select an operating mode from listModes() (codex/ACP/antigravity)
   planMode?: boolean;               // read-only "plan" mode (claude/codex/cursor/opencode/antigravity)
+  planTools?: boolean;              // turn on the agent's to-do tool so the session reports `plan` events (claude/codex/opencode)
   workspace?: { strategy: "worktree"; baseBranch?: string; branchName?: string };
 }
 ```
@@ -494,7 +495,8 @@ Variants:
 - `context_usage_invalidated` — Compaction/reset invalidated the last context observation (`reason`).
 - `rate_limits` — Independent provider-capacity update (`update: RateLimitUpdate`); partial notifications merge only supplied buckets.
 - `permission_mode` — Permission mode change mid-session (`permissionMode: string`). Claude only, e.g., when the user accepts a plan and the session leaves `plan` mode.
-- `background_task` — Provider-neutral lifecycle for work that can outlive the root turn (`taskId`, `taskType`, `phase`, `status`, `description`, `summary`, `parentTaskId`, `toolUseId`, `report`). A terminal task event never settles the root turn.
+- `background_task` — Provider-neutral lifecycle for work that can outlive the root turn (`taskId`, `taskType`, `phase`, `status`, `description`, `summary`, `parentTaskId`, `backgrounded`, `toolUseId`, `report`). A terminal task event never settles the root turn.
+- `plan` — The agent's plan (its to-do list) changed (`steps: { id, title, activeTitle, status }[]`, `explanation`). Always the whole current list; keep the latest. See [The agent's plan](#the-agents-plan).
 - `turn_start` — A turn opened (`turnId`, `trigger`). `trigger` is `"send"` when the host dispatched it and `"resume"` when the provider started it on its own — Claude does the latter when a background task's result comes back, opening a turn no `send()` can see. Track "is the agent working" from `turn_start` → `turn_end`, not from your own dispatch. `turnId` is session-local (`turn-1`, `turn-2`, …), not a provider id. `turn_start` deliberately does not name the task behind a `resume`: Claude delivers a task's result and opens the turn as two unlinked records, so with several tasks in flight the pairing is not recoverable from the wire — correlate through `background_task.report` and `toolUseId` instead.
 - `turn_end` — The matching close (`turnId`, `trigger`, `reason`). Exactly one per `turn_start`, carrying the same `turnId`. **Close on this, not on `result`.** `reason: "result"` is a normal completion whose payload arrives as the accompanying `result` event, ordered immediately before this one. `"cancelled" | "discarded" | "refused"` are the CLI's verdicts on a message that opened a turn and produced no result at all, and `"session_closed"` is a turn still open when the session went down. A host pairing `turn_start` with `result` stays busy forever on those four paths.
 - `result` — Final result (`text`, `costUsd`, `isError`, `stopReason`, `terminalReason`, `numTurns`, `durationMs`). The outcome payload, not the close signal — see `turn_end`.
@@ -650,8 +652,9 @@ if (stopped) console.log("Asked the CLI to kill that task.");
 
 `stopTask()` is always callable. For providers with `stopTask = false` it returns `{ stopped: false }` immediately. For Claude it sends a `stop_task` control_request; the **CLI/harness** owns the process and performs the kill (the model is never in the loop). The acknowledgement carries no payload, so `stopped: true` just means "accepted" — an unknown or already-ended `taskId` (or a closed session) yields `{ stopped: false }`. The task's terminal status arrives asynchronously on the event stream as its next `task_updated` / `task_notification`.
 
-Claude and Codex advertise `capabilities.backgroundTaskEvents = true` and emit a
-first-class `background_task` event. Its normalized contract is:
+Claude, Codex, OpenCode 2 and Antigravity advertise
+`capabilities.backgroundTaskEvents = true` and emit a first-class
+`background_task` event. Its normalized contract is:
 
 ```typescript
 {
@@ -663,7 +666,12 @@ first-class `background_task` event. Its normalized contract is:
   status: "pending" | "running" | "paused" | "completed" | "failed" | "stopped" | null;
   description: string | null;
   summary: string | null;
+  // The task that started this one, when a subagent started it.
   parentTaskId: string | null;
+  // true: runs detached, so the turn can end while it keeps going.
+  // false: a foreground step the turn is waiting on (Claude reports long
+  // foreground commands and subagents as tasks too). null: not reported.
+  backgrounded: boolean | null;
   // The tool call that launched the task, when the provider reports it.
   toolUseId: string | null;
   // The task's delivered output — present only on the event that hands the
@@ -701,10 +709,62 @@ createSession({
 });
 ```
 
+How each provider fills it:
+
+- **Claude:** subagents and commands from `task_started` / `task_progress` /
+  `task_updated` / `task_notification`. `parentTaskId` comes from
+  `parent_task_id` (a subagent's helper) and `backgrounded` from
+  `is_backgrounded`; both are carried onto the task's later records.
+- **Codex:** each child thread is a subagent (always `backgrounded: true`),
+  nested by its agent path.
+- **OpenCode 2:** subagents "always run in the background": `experimental.job.updated`
+  gives the lifecycle, the `<background-result>` handed back to the parent is
+  the delivery (with the child's answer as `report.summary`), and the child's
+  own steps arrive as ordinary events with `parentToolCallId` set to the
+  `subagent` call that started it. When the result wakes the agent, OpenCode
+  starts a turn by itself, reported as `turn_start` with `trigger: "resume"`.
+- **Antigravity:** each subagent a `subagent` step lists runs while the step
+  runs (`backgrounded: null`; the step carries no per-subagent result).
+
 Claude's raw events include additional fields such as `tool_use_id`, usage,
 and output file. `getClaudeTaskDetails(event)` decodes those details from a
 Claude `background_task`. It also accepts legacy `unknown` task events emitted
 by agentex 0.0.32 and earlier.
+
+### The agent's plan
+
+Agents keep a to-do list while they work through multi-step requests. It is
+how a person follows the work: what is done, what is happening now, what is
+still to come. Claude Code, Codex and OpenCode 2 each have a to-do tool, and
+each ships it switched off for current models. `planTools: true` turns it on:
+
+| Provider | Switch | Tool |
+|---|---|---|
+| Claude | `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` | `TaskCreate` / `TaskUpdate` / `TaskList` (older builds: `TodoWrite`) |
+| Codex | `-c tools.update_plan.enabled=true` | `update_plan` → `turn/plan/updated` |
+| OpenCode 2 | `experimental.todo` in `OPENCODE_CONFIG_CONTENT` | `todowrite` |
+
+Providers with `capabilities.planEvents` then report every change as one
+`plan` event carrying the whole list, in the agent's order:
+
+```typescript
+{
+  type: "plan";
+  steps: {
+    id: string;                 // the provider's id (Claude), else the position
+    title: string;              // "Run the tests"
+    activeTitle: string | null; // "Running the tests", while it runs
+    status: "pending" | "in_progress" | "completed" | "cancelled";
+  }[];
+  explanation: string | null;   // why it changed, when the provider says (Codex)
+}
+```
+
+Keep the latest. An empty `steps` means the agent cleared its plan. Claude
+builds its list one call at a time, so agentex follows the calls in order and
+reports a change once the call's result confirms it. A subagent's private list
+is not reported, but Claude's Tasks are one list shared with the subagents the
+session starts, so their updates move it too.
 
 ### Graceful shutdown with `drain()`
 

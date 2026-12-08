@@ -182,6 +182,8 @@ export type {
   BackgroundTaskPhase,
   BackgroundTaskStatus,
   BackgroundTaskReport,
+  PlanStep,
+  PlanStepStatus,
   TurnTrigger,
   BinaryStatus,
   ProviderModel,

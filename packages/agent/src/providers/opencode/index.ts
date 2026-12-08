@@ -24,6 +24,9 @@ export const opencodeProvider: ProviderModule = {
     concurrentSend: false,
     cancelQueuedMessage: false,
     stopTask: false,
+    // OpenCode 2: subagents from `experimental.job.updated`, plans from `todowrite`.
+    backgroundTaskEvents: true,
+    planEvents: true,
     modes: true,
     goals: EMULATED_GOAL_CAPABILITY,
     durableHistory: true,

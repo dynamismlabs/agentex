@@ -84,6 +84,12 @@ export interface ProviderCapabilities {
    */
   backgroundTaskEvents?: boolean;
   /**
+   * Provider reports the agent's own plan (its to-do list) as `plan`
+   * StreamEvents when `ProviderConfig.planTools` turns the plan tool on.
+   * Absent/false means the provider has no plan tool agentex can read.
+   */
+  planEvents?: boolean;
+  /**
    * Provider exposes selectable operating modes via `listModes()` — e.g. Codex
    * collaboration modes, Copilot's allow-all/agent/plan. When `false`,
    * `config.modeId` is ignored and `listModes` is absent.
@@ -817,6 +823,21 @@ export interface ProviderConfig {
    * returned `sessionParams` on the next call with `planMode: false`.
    */
   planMode?: boolean;
+  /**
+   * Turn on the provider's own plan tool (its to-do list) where the provider
+   * ships it switched off, so the session reports the agent's plan as `plan`
+   * events. Claude Code, Codex and OpenCode all turn theirs off by default for
+   * current models; the list is how a person follows multi-step work.
+   *
+   * - Claude: `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` (TaskCreate / TaskUpdate /
+   *   TaskList; TodoWrite on builds that still ship it).
+   * - Codex: `-c tools.update_plan.enabled=true` (`update_plan`).
+   * - OpenCode 2: `experimental.todo` in `OPENCODE_CONFIG_CONTENT` (`todowrite`).
+   *
+   * Absent/false leaves each provider's own default alone. Plans the provider
+   * reports anyway are still surfaced.
+   */
+  planTools?: boolean;
   /** Run the agent in an isolated workspace. The library creates a worktree
    *  before execution and uses it as the working directory. */
   workspace?: {
@@ -1169,6 +1190,23 @@ export interface BaseStreamEventFields {
   raw: Record<string, unknown>;
 }
 
+/** Where one step of the agent's plan stands. */
+export type PlanStepStatus = "pending" | "in_progress" | "completed" | "cancelled";
+
+/** One step of the agent's plan (its to-do list), as the agent wrote it. */
+export interface PlanStep {
+  /**
+   * Stable within one plan: the provider's own id when it has one (Claude's
+   * task ids), else the step's position in the list.
+   */
+  id: string;
+  /** What the step is, in the agent's words ("Run the tests"). */
+  title: string;
+  /** Present-tense label for the step while it runs ("Running the tests"), when the provider has one. */
+  activeTitle: string | null;
+  status: PlanStepStatus;
+}
+
 /** Provider-neutral category for work that may outlive its launching turn. */
 export type BackgroundTaskType = "subagent" | "process" | "unknown";
 
@@ -1417,6 +1455,24 @@ export type StreamEvent =
    * two different transports (e.g. a live stream and the on-disk transcript) —
    * that's a host concern, keyed off `eventId`.
    */
+  /**
+   * The agent's plan (its to-do list) changed. Carries the whole current list,
+   * in the agent's order, so a consumer keeps only the latest. Claude builds
+   * its list one TaskCreate / TaskUpdate call at a time, Codex sends
+   * `turn/plan/updated` and OpenCode resends the list on every `todowrite`;
+   * all three arrive in this one shape. An empty `steps` means the agent
+   * cleared its plan.
+   *
+   * Only the session's own plan: a subagent's private list is not reported.
+   * Most providers ship their plan tool switched off; see
+   * `ProviderConfig.planTools`.
+   */
+  | ({
+      type: "plan";
+      steps: PlanStep[];
+      /** Why the plan changed, when the provider says (Codex's `explanation`). */
+      explanation: string | null;
+    } & BaseStreamEventFields)
   | ({
       type: "goal_status";
       objective: string;
@@ -1462,6 +1518,15 @@ export type StreamEvent =
       description: string | null;
       summary: string | null;
       parentTaskId: string | null;
+      /**
+       * Whether the task runs detached from the call that started it, so the
+       * turn can end while it keeps going. `false` is a foreground step the
+       * agent is still waiting on: Claude reports a long foreground command or
+       * a foreground subagent as a task too, so the person can move it to the
+       * background. Null when the provider does not say. Like the other
+       * fields, null on a later record means "no change reported".
+       */
+      backgrounded: boolean | null;
       /**
        * The `tool_call` id that launched this task, when the provider reports
        * it. This is the structured link between a task and the tool call it

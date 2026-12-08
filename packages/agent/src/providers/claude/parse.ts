@@ -797,6 +797,18 @@ export interface ClaudeTaskDetails {
   summary: string | null;
   /** Completion timestamp from `task_updated.patch.end_time`, when present. */
   endTime: number | null;
+  /**
+   * The task that started this one, when a subagent started it
+   * (`parent_task_id`, on `started`). Null for the session's own tasks.
+   */
+  parentTaskId: string | null;
+  /**
+   * Whether the task runs in the background (`is_backgrounded`): a task the
+   * agent started with `run_in_background`, or a foreground one the person
+   * moved there. `false` is a foreground command or subagent the turn is
+   * still waiting on. Null when this record does not say.
+   */
+  backgrounded: boolean | null;
 }
 
 const CLAUDE_TASK_PHASES: Record<string, ClaudeTaskDetails["phase"]> = {
@@ -857,7 +869,13 @@ function claudeTaskDetailsFromRaw(r: Record<string, unknown>): ClaudeTaskDetails
     outputFile: asNullableString(r["output_file"]),
     summary: asNullableString(r["summary"]),
     endTime: patch ? asNullableNumber(patch["end_time"]) : null,
+    parentTaskId: asNullableString(r["parent_task_id"]),
+    backgrounded: asNullableBoolean(patch ? patch["is_backgrounded"] : r["is_backgrounded"]),
   };
+}
+
+function asNullableBoolean(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
 }
 
 function normalizedClaudeTaskType(task: ClaudeTaskDetails): "subagent" | "process" | "unknown" {
@@ -928,7 +946,11 @@ export function backgroundTaskEventFromClaude(
     status,
     description: task.description,
     summary: task.summary,
-    parentTaskId: null,
+    // Claude names the parent on `task_started` (`parent_task_id`, with
+    // `spawn_depth`); later records identify the task by id alone, so the
+    // session carries it forward.
+    parentTaskId: task.parentTaskId,
+    backgrounded: task.backgrounded,
     // Only `task_started` and `task_notification` carry the launching call;
     // `task_updated` is a bare state patch keyed by task id alone.
     toolUseId: task.toolUseId,

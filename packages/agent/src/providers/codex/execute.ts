@@ -1,4 +1,5 @@
 import { readLatestCodexTelemetry } from "../../telemetry/codex-durable.js";
+import { codexPlanToolArgs } from "./plan-tool.js";
 import { observeExecution } from "../../telemetry/integration.js";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -122,6 +123,7 @@ async function executeCodexProviderInner(ctx: ExecutionContext): Promise<Executi
   let mcp: Awaited<ReturnType<typeof prepareCodexMcp>>;
   try {
     extra = splitCodexExtraArgs(config.extraArgs);
+    extra.configArgs.push(...codexPlanToolArgs(config));
     mcp = await prepareCodexMcp(config, resolvedBinary, [...endpointTx.args, ...extra.configArgs], cwd, env);
   }
   catch (error) {
@@ -257,6 +259,8 @@ async function executeCodexProviderInner(ctx: ExecutionContext): Promise<Executi
           type: "background_task",
           taskId,
           taskType: "subagent",
+          // A Codex subagent is its own thread beside the root one.
+          backgrounded: true,
           phase: "completed",
           // "stopped", not "completed": the run ended while this child was
           // still going. Claiming success for work we never saw finish would

@@ -40,6 +40,7 @@ export const claudeProvider: ProviderModule = {
     cancelQueuedMessage: true,
     stopTask: true,
     backgroundTaskEvents: true,
+    planEvents: true,
     modes: false,
     goals: claudeGoalCapability,
     durableSessions: true,

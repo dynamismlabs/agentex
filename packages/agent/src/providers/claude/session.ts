@@ -29,6 +29,7 @@ import { GoalController, latestGoalFromEvents, isTerminalGoalStatus } from "../.
 import { claudeGoalCapability } from "./goal-capability.js";
 import { claudeSessionCodec } from "./codec.js";
 import { backgroundTaskEventFromClaude } from "./parse.js";
+import { applyClaudePlanTools, ClaudePlanTracker } from "./plan.js";
 import { createSessionRecord } from "../../sessions/record.js";
 import { claudeTranscriptOps } from "./transcript.js";
 import { findBinary } from "../../utils/binary.js";
@@ -168,6 +169,7 @@ async function createClaudeSessionInner(ctx: SessionContext, serviceTierConfigPa
   const endpointTx = translateEndpoint("claude", config.endpoint);
   Object.assign(env, endpointTx.env);
   for (const key of endpointTx.unset) delete env[key];
+  applyClaudePlanTools(env, config);
 
   // Build skills dir (if any)
   let skillsDir: string | null = null;
@@ -354,7 +356,12 @@ export class ClaudeSessionImpl implements AgentSession {
    * finished subagent normalizes to `taskType: "unknown"` and hosts render
    * "Background task completed" for what is plainly a subagent.
    */
-  private _taskFacts = new Map<string, { taskType: BackgroundTaskType; description: string | null }>();
+  private _taskFacts = new Map<string, {
+    taskType: BackgroundTaskType;
+    description: string | null;
+    parentTaskId: string | null;
+    backgrounded: boolean | null;
+  }>();
   /**
    * Cap on `_taskFacts`. Entries cannot be dropped on task completion, because
    * a completion arrives as two records and the second still needs enriching,
@@ -388,6 +395,8 @@ export class ClaudeSessionImpl implements AgentSession {
 
   /** Stamps `tool_result.toolName` by correlating with prior `tool_call`s. */
   private readonly _trackToolName = createToolNameTracker();
+  /** The agent's plan, rebuilt from its to-do tool calls. */
+  private readonly _plan = new ClaudePlanTracker();
 
   /**
    * Tracks request_ids for async callbacks (permission, elicitation, hooks)
@@ -1746,10 +1755,19 @@ export class ClaudeSessionImpl implements AgentSession {
       this._pendingDeliveries.add(event.taskId);
     }
 
+    const known = this._taskFacts.get(event.taskId);
+    if (known && event.backgrounded !== null && event.phase !== "started") {
+      // A foreground task the person moved to the background: later records
+      // must say so too.
+      known.backgrounded = event.backgrounded;
+    }
+
     if (event.phase === "started") {
       this._taskFacts.set(event.taskId, {
         taskType: event.taskType,
         description: event.description,
+        parentTaskId: event.parentTaskId,
+        backgrounded: event.backgrounded,
       });
       // Evict oldest-first. Map iteration is insertion-ordered, so the first
       // key is the least recently started task.
@@ -1764,10 +1782,11 @@ export class ClaudeSessionImpl implements AgentSession {
   /**
    * Fill in what a sparse background-task record leaves out.
    *
-   * `task_started` is the only record that names the task's type; the patches
-   * and the completion notification that follow identify it by id alone. This
-   * remembers the first description and carries it forward so a completion
-   * still knows it was a subagent.
+   * `task_started` is the only record that names the task's type, its parent
+   * task and whether it runs in the background; the patches and the
+   * completion notification that follow identify it by id alone. This
+   * remembers them and carries them forward, so a completion still knows it
+   * was a subagent another subagent started.
    */
   private _trackTaskFacts(event: StreamEvent): StreamEvent {
     if (event.type !== "background_task") return event;
@@ -1775,11 +1794,15 @@ export class ClaudeSessionImpl implements AgentSession {
     if (!known) return event;
     const needsType = event.taskType === "unknown" && known.taskType !== "unknown";
     const needsDescription = event.description === null && known.description !== null;
-    if (!needsType && !needsDescription) return event;
+    const needsParent = event.parentTaskId === null && known.parentTaskId !== null;
+    const needsBackgrounded = event.backgrounded === null && known.backgrounded !== null;
+    if (!needsType && !needsDescription && !needsParent && !needsBackgrounded) return event;
     return {
       ...event,
       taskType: needsType ? known.taskType : event.taskType,
       description: needsDescription ? known.description : event.description,
+      parentTaskId: needsParent ? known.parentTaskId : event.parentTaskId,
+      backgrounded: needsBackgrounded ? known.backgrounded : event.backgrounded,
     };
   }
 
@@ -1811,14 +1834,19 @@ export class ClaudeSessionImpl implements AgentSession {
     // `session.state`, `drain()` and turn attribution all silently degraded
     // for a host that reads the session without an onEvent handler.
     const enriched = this._trackTaskFacts(this._trackToolName(event));
+    // Claude's plan is a series of to-do tool calls; follow them so the list
+    // goes out whole, right after the call that changed it.
+    const plan = this._plan.observe(enriched);
     // Let the goal engine track native goal_status transitions even when no
     // onEvent handler is attached (keeps getGoal() accurate).
     this._goals.observe(enriched);
     const cb = this.ctx.onEvent;
-    if (!cb) return;
-    this._eventChain = this._eventChain.then(async () => {
-      try { await cb(enriched); } catch { /* swallow */ }
-    });
+    if (cb) {
+      this._eventChain = this._eventChain.then(async () => {
+        try { await cb(enriched); } catch { /* swallow */ }
+      });
+    }
+    if (plan) this.dispatchEvent(plan);
   }
 
   // -------------------------------------------------------------------------

@@ -29,6 +29,7 @@ export const antigravityProvider: ProviderModule = {
     concurrentSend: false,
     cancelQueuedMessage: false,
     stopTask: false,
+    backgroundTaskEvents: true,
     modes: true,
     resume: true,
     modelVariants: false,

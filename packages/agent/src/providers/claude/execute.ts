@@ -1,4 +1,5 @@
 import { observeExecution } from "../../telemetry/integration.js";
+import { applyClaudePlanTools } from "./plan.js";
 import { observeServiceTierExecution } from "../../utils/service-tier.js";
 import { prepareClaudeServiceTier } from "./service-tier.js";
 import * as path from "node:path";
@@ -95,6 +96,7 @@ async function executeClaudeProviderInner(ctx: ExecutionContext): Promise<Execut
   const endpointTx = translateEndpoint("claude", config.endpoint);
   Object.assign(env, endpointTx.env);
   for (const key of endpointTx.unset) delete env[key];
+  applyClaudePlanTools(env, config);
   const auth = detectAuth("claude", env);
   // Any explicit endpoint auth or a custom base URL is external/BYOK billing,
   // not the local subscription (detectAuth only recognizes ANTHROPIC_API_KEY).
