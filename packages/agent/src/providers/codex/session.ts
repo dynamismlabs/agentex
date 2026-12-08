@@ -1,4 +1,5 @@
 import { normalizeTitle, throwIfTitleAborted, type NativeTitleOptions } from "../../titles.js";
+import { codexPlanToolArgs } from "./plan-tool.js";
 import { readLatestCodexTelemetry } from "../../telemetry/codex-durable.js";
 import { assertCodexModelTier, codexServiceTierArgs, codexTierId, validateCodexServiceTier } from "./service-tier.js";
 import { ServiceTierObserver, serviceTierEvent, ServiceTierConfigurationError } from "../../utils/service-tier.js";
@@ -414,6 +415,7 @@ export async function startCodexSession(
   Object.assign(env, endpointTx.env);
   for (const key of endpointTx.unset) delete env[key];
   const extra = splitCodexExtraArgs(config.extraArgs);
+  extra.configArgs.push(...codexPlanToolArgs(config));
   extra.configArgs.push(...codexServiceTierArgs(config, extra.configArgs));
   const mcp = await prepareCodexMcp(config, resolved, [...endpointTx.args, ...extra.configArgs], cwd, env);
   Object.assign(env, mcp.env);
@@ -2004,6 +2006,8 @@ export class CodexSessionImpl implements AgentSession {
       type: "background_task",
       taskId,
       taskType: "subagent",
+      // A Codex subagent is its own thread beside the root one.
+      backgrounded: true,
       phase,
       status,
       description: options.description ?? null,
@@ -2387,6 +2391,8 @@ export class CodexSessionImpl implements AgentSession {
         type: "background_task",
         taskId: childThreadId,
         taskType: "subagent",
+        // A Codex subagent is its own thread beside the root one.
+        backgrounded: true,
         phase: "started",
         status: "running",
         description,
@@ -2423,6 +2429,8 @@ export class CodexSessionImpl implements AgentSession {
         type: "background_task",
         taskId: childThreadId,
         taskType: "subagent",
+        // A Codex subagent is its own thread beside the root one.
+        backgrounded: true,
         phase: "progress",
         status: "running",
         description: task.description,
@@ -2477,6 +2485,8 @@ export class CodexSessionImpl implements AgentSession {
       type: "background_task",
       taskId: childThreadId,
       taskType: "subagent",
+      // A Codex subagent is its own thread beside the root one.
+      backgrounded: true,
       phase: "completed",
       status,
       description: task.description,

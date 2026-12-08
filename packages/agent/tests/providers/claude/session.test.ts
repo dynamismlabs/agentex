@@ -1810,3 +1810,79 @@ describe("ClaudeSession — turn invariants under permutation", () => {
     expect([...counts.entries()].sort()).toEqual([["coalesced", 1], ["ran", 1], ["refused", 1]]);
   });
 });
+
+describe("ClaudeSession — who started a task, and whether it runs in the background", () => {
+  const tasks = (events: StreamEvent[]) =>
+    events.filter((e): e is Extract<StreamEvent, { type: "background_task" }> => e.type === "background_task");
+
+  it("names the subagent that started a helper, on every record of the helper", async () => {
+    const events: StreamEvent[] = [];
+    const { feed, flush } = makeIdleSession({ onEvent: (e) => { events.push(e); } });
+    // Wire shape from a real Claude Code 2.1.337 session: a research subagent's helper.
+    feed(ndjson({
+      type: "system", subtype: "task_started", session_id: "s1", task_id: "a6bf3ef26e8c0ce83",
+      tool_use_id: "toolu_015jcqHi8Essi9NyJxm7NyVQ", description: "Research subagent UI group A",
+      subagent_type: "general-purpose", is_backgrounded: true, spawn_depth: 2,
+      parent_task_id: "a3df014baa4cf34d2", task_type: "local_agent",
+    }));
+    feed(ndjson({ type: "system", subtype: "task_progress", session_id: "s1", task_id: "a6bf3ef26e8c0ce83", description: "Fetching a page" }));
+    feed(ndjson({
+      type: "system", subtype: "task_notification", session_id: "s1", task_id: "a6bf3ef26e8c0ce83",
+      tool_use_id: "toolu_015jcqHi8Essi9NyJxm7NyVQ", status: "completed", summary: "report",
+    }));
+    await flush();
+    expect(tasks(events).map((t) => [t.phase, t.parentTaskId, t.backgrounded])).toEqual([
+      ["started", "a3df014baa4cf34d2", true],
+      ["progress", "a3df014baa4cf34d2", true],
+      ["completed", "a3df014baa4cf34d2", true],
+    ]);
+  });
+
+  it("marks a long foreground command as not backgrounded, until the person moves it there", async () => {
+    const events: StreamEvent[] = [];
+    const { feed, flush } = makeIdleSession({ onEvent: (e) => { events.push(e); } });
+    feed(ndjson({
+      type: "system", subtype: "task_started", session_id: "s1", task_id: "bd6qc0b5f",
+      tool_use_id: "toolu_01MkPxqV5M165UjfPhx7LGru", description: "Screenshot this chat",
+      is_backgrounded: false, task_type: "local_bash",
+    }));
+    feed(ndjson({ type: "system", subtype: "task_updated", session_id: "s1", task_id: "bd6qc0b5f", patch: { is_backgrounded: true } }));
+    feed(ndjson({ type: "system", subtype: "task_progress", session_id: "s1", task_id: "bd6qc0b5f" }));
+    await flush();
+    expect(tasks(events).map((t) => [t.taskType, t.parentTaskId, t.backgrounded])).toEqual([
+      ["process", null, false],
+      ["process", null, true],
+      ["process", null, true],
+    ]);
+  });
+});
+
+describe("ClaudeSession — plan events", () => {
+  const useLine = (id: string, name: string, input: Record<string, unknown>) => ndjson({
+    type: "assistant", session_id: "s1",
+    message: { id: `m_${id}`, role: "assistant", content: [{ type: "tool_use", id, name, input }] },
+  });
+  const resultLine = (id: string, content: string) => ndjson({
+    type: "user", session_id: "s1",
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: false }] },
+  });
+
+  it("reports the whole list right after each to-do call that changed it", async () => {
+    const events: StreamEvent[] = [];
+    const { feed, flush } = makeIdleSession({ onEvent: (e) => { events.push(e); } });
+    feed(useLine("t1", "TaskCreate", { subject: "Review the fix", activeForm: "Reviewing the fix" }));
+    feed(resultLine("t1", "Task #1 created successfully: Review the fix"));
+    feed(useLine("t2", "TaskUpdate", { taskId: "1", status: "in_progress" }));
+    feed(resultLine("t2", "Updated task #1 status"));
+    await flush();
+
+    const order = events.map((e) => e.type).filter((t) => t === "tool_result" || t === "plan");
+    expect(order).toEqual(["tool_result", "plan", "tool_result", "plan"]);
+    const last = events.filter((e) => e.type === "plan").at(-1);
+    expect(last).toMatchObject({
+      type: "plan",
+      steps: [{ id: "1", title: "Review the fix", activeTitle: "Reviewing the fix", status: "in_progress" }],
+      parentToolCallId: null,
+    });
+  });
+});

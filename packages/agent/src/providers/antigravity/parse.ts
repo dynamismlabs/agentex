@@ -195,6 +195,10 @@ export class AgyStreamParser {
     if (value) this.conversationId = value;
   }
 
+  /** Subagents already reported started / completed, so a step's repeated updates report each once. */
+  private readonly subagentsStarted = new Set<string>();
+  private readonly subagentsDone = new Set<string>();
+
   private base(raw: Record<string, unknown>, messageId: string | null = null): BaseStreamEventFields {
     return {
       timestamp: new Date().toISOString(),
@@ -270,9 +274,11 @@ export class AgyStreamParser {
           input: toolInfo?.["parameters"] ?? subagentInfo ?? null,
           ...this.base(event, stepId),
         });
+        if (subagentInfo) events.push(...this.subagentEdges(subagentInfo, stepId, false, event));
       }
       if (done) {
         this.toolCallsOpened.delete(index);
+        if (subagentInfo) events.push(...this.subagentEdges(subagentInfo, stepId, true, event));
         const error = rec(toolInfo?.["error"]);
         const output = stringifyOutput(toolInfo?.["output"] ?? (subagentInfo ? subagentInfo : null));
         events.push({
@@ -291,6 +297,44 @@ export class AgyStreamParser {
     // Forward-compat: a step type this parser does not model yet.
     if (done) events.push({ type: "unknown", subtype: type ?? "step_update", ...this.base(event, stepId) });
     return events;
+  }
+
+  /**
+   * A subagent step as one background task per subagent it lists
+   * (`subagent_info.subagents[]`: `type_name`, `role`, `conversation_id`,
+   * `log_uri`). The step runs while they run, so its opening is their start
+   * and its completion is theirs. The step carries no per-subagent result, so
+   * a completion delivers no report.
+   */
+  private subagentEdges(
+    info: Record<string, unknown>,
+    stepId: string,
+    done: boolean,
+    raw: Record<string, unknown>,
+  ): StreamEvent[] {
+    const list = Array.isArray(info["subagents"]) ? info["subagents"] as unknown[] : [];
+    return list.flatMap((entry, i) => {
+      const subagent = rec(entry);
+      if (!subagent) return [];
+      const taskId = str(subagent["conversation_id"]) ?? `${stepId}:${i}`;
+      if (done ? this.subagentsDone.has(taskId) : this.subagentsStarted.has(taskId)) return [];
+      (done ? this.subagentsDone : this.subagentsStarted).add(taskId);
+      return [{
+        type: "background_task" as const,
+        taskId,
+        taskType: "subagent" as const,
+        // Antigravity does not say whether the turn waits on it.
+        backgrounded: null,
+        phase: done ? "completed" as const : "started" as const,
+        status: done ? "completed" as const : "running" as const,
+        description: str(subagent["role"]) ?? str(subagent["type_name"]),
+        summary: null,
+        parentTaskId: null,
+        toolUseId: stepId,
+        report: null,
+        ...this.base(raw, stepId),
+      }];
+    });
   }
 
   private onThinking(

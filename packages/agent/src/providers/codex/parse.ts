@@ -1,4 +1,5 @@
 import { codexContextUsage, codexRateLimits } from "./transcript-normalize.js";
+import { planEvent, planStepsFromTodos } from "../../utils/plan.js";
 import type {
   BackgroundTaskReport,
   BaseStreamEventFields,
@@ -529,6 +530,8 @@ function parseV2Notification(event: Record<string, unknown>): StreamEvent | Stre
         type: "background_task",
         taskId,
         taskType: "subagent",
+        // A Codex subagent is its own thread beside the root one.
+        backgrounded: true,
         phase: kind === "started" ? "started" : kind === "interrupted" ? "completed" : "progress",
         status: kind === "interrupted" ? "stopped" : "running",
         description: asNullableString(item["agentPath"]),
@@ -568,6 +571,8 @@ function parseV2Notification(event: Record<string, unknown>): StreamEvent | Stre
           type: "background_task" as const,
           taskId,
           taskType: "subagent" as const,
+          // A Codex subagent is its own thread beside the root one.
+          backgrounded: true,
           phase: state.phase,
           status: state.status,
           description,
@@ -640,6 +645,15 @@ function parseV2Notification(event: Record<string, unknown>): StreamEvent | Stre
       source: "host",
       ...makeBase(null),
     };
+  }
+
+  // ---- Plan ----
+
+  // `update_plan` (on with `tools.update_plan.enabled`) arrives as the whole
+  // list: `{ explanation, plan: [{ step, status: pending|inProgress|completed }] }`.
+  if (method === "turn/plan/updated") {
+    const steps = planStepsFromTodos(params["plan"]);
+    if (steps) return planEvent(steps, asNullableString(params["explanation"]), makeBase(null));
   }
 
   // ---- Pure telemetry / status ----
@@ -751,6 +765,18 @@ function parseNdjsonEvent(
       permissionMode: null,
       ...baseFields(event, threadId, null, null),
     };
+  }
+
+  // `codex exec --json` reports the plan as a `todo_list` item, rewritten in
+  // place as steps finish: every edge carries the whole list.
+  if (type === "item.started" || type === "item.updated" || type === "item.completed") {
+    const item = parseObject(event["item"]);
+    if (asString(item["type"], "") === "todo_list") {
+      const steps = planStepsFromTodos(item["items"]);
+      if (steps) {
+        return planEvent(steps, null, baseFields(event, sessionId, asNullableString(item["id"]), null));
+      }
+    }
   }
 
   if (type === "item.started") {

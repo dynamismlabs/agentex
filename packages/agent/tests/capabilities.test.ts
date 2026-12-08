@@ -45,6 +45,7 @@ describe("ProviderCapabilities", () => {
       cancelQueuedMessage: true,
       stopTask: true,
       backgroundTaskEvents: true,
+      planEvents: true,
       modes: false,
       goals: {
         mechanism: "sentinel",
@@ -136,10 +137,17 @@ describe("ProviderCapabilities", () => {
     }
   });
 
-  it("claude and codex emit normalized background-task lifecycle events", () => {
+  it("claude, codex, OpenCode and Antigravity emit normalized background-task lifecycle events", () => {
     for (const name of listProviders()) {
-      const expected = name === "claude" || name === "codex";
+      const expected = ["claude", "codex", "opencode", "antigravity"].includes(name);
       expect(getProvider(name).capabilities.backgroundTaskEvents === true).toBe(expected);
+    }
+  });
+
+  it("claude, codex and OpenCode report the agent's plan", () => {
+    for (const name of listProviders()) {
+      const expected = ["claude", "codex", "opencode"].includes(name);
+      expect(getProvider(name).capabilities.planEvents === true).toBe(expected);
     }
   });
 
@@ -220,6 +228,7 @@ describe("ProviderCapabilities", () => {
       concurrentSend: false,
       cancelQueuedMessage: false,
       stopTask: false,
+      backgroundTaskEvents: true,
       modes: true,
       resume: true,
       modelVariants: false,

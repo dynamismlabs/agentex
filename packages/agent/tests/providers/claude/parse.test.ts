@@ -569,6 +569,8 @@ describe("getClaudeTaskDetails", () => {
     });
     expect(getClaudeTaskDetails(ev)).toEqual({
       phase: "started",
+      parentTaskId: null,
+      backgrounded: null,
       taskId: "task_abc",
       toolUseId: "toolu_1",
       taskType: "local_bash",

@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import { codexPlanToolArgs } from "./plan-tool.js";
 import * as path from "node:path";
 import type { ExecutionContext, ExecutionResult, ExecutionStatus, TurnResult } from "../../types.js";
 import type { PreparedWorkspace } from "../../utils/workspace.js";
@@ -126,6 +127,7 @@ export async function executeCodexOnAppServer(ctx: ExecutionContext, run: CodexA
     throw error;
   }
   const { configArgs, runtimeArgs } = split;
+  configArgs.push(...codexPlanToolArgs(config));
   const exec = translateCodexExecArgs(runtimeArgs);
   if (exec.unsupported.length > 0) {
     return finish({

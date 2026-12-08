@@ -1,5 +1,9 @@
 import { unsupportedSessionTelemetry } from "../../telemetry/integration.js";
+import { OpenCodeSubagentTracker } from "./subagents.js";
+import { createWholeListPlanTracker } from "../../utils/plan.js";
+import { withOpenCodePlanTool } from "./plan-tool.js";
 import type {
+  BaseStreamEventFields,
   AgentSession,
   CancelResult,
   ClearGoalResult,
@@ -88,7 +92,7 @@ export async function createOpenCodeSession(ctx: SessionContext): Promise<AgentS
   return unsupportedSessionTelemetry(session);
 }
 
-class OpenCodeSession implements AgentSession {
+export class OpenCodeSession implements AgentSession {
   private _state: SessionState = "idle";
   private _sessionId: string | null = null;
   private server: OpenCodeServerHandle | null = null;
@@ -110,6 +114,18 @@ class OpenCodeSession implements AgentSession {
   private readonly _emittedToolResult = new Set<string>();
   private readonly _v2ToolNames = new Map<string, string>();
   private _v2TurnWaiter: V2TurnWaiter | null = null;
+  /** A turn OpenCode opened by itself (a subagent's result coming back), until it settles. */
+  private _resumeTurn: {
+    turnId: string;
+    startedAt: number;
+    text: string;
+    messageId: string | null;
+    resolve: (outcome: TurnResult) => void;
+  } | null = null;
+  /** This session's subagents: lifecycle, results and the call that started each. */
+  private readonly _subagents = new OpenCodeSubagentTracker(() => this._sessionId);
+  /** The agent's plan, from its `todowrite` calls. */
+  private readonly _plan = createWholeListPlanTracker(new Set(["todowrite"]));
   /**
    * messageID → role, learned from `message.updated` SSE frames. Lets `emitPart`
    * drop a user message's own text part, which opencode streams once a turn is
@@ -180,8 +196,10 @@ class OpenCodeSession implements AgentSession {
   async connect(): Promise<void> {
     const config = this.ctx.config ?? {};
     const resolved = await findBinary("opencode", config.command);
-    const baseEnv = buildEnv(this.ctx.env);
-    ensurePathInEnv(baseEnv);
+    const ambientEnv = buildEnv(this.ctx.env);
+    ensurePathInEnv(ambientEnv);
+    // OpenCode 2 ships `todowrite` switched off; `planTools` turns it on.
+    const baseEnv = config.planTools ? withOpenCodePlanTool(ambientEnv) : ambientEnv;
     const skillConfig = await prepareOpenCodeSkillConfig(baseEnv, config.skillDirs);
     this._skillConfigCleanup = skillConfig.cleanup;
     const cwd = this.ctx.cwd ?? process.cwd();
@@ -389,46 +407,108 @@ class OpenCodeSession implements AgentSession {
       return;
     }
 
-    if (str(data["sessionID"]) !== this._sessionId) return;
+    // Subagents. Their lifecycle and results arrive between turns too, so
+    // none of this waits for a turn to be active.
+    if (type === "session.created") {
+      this._subagents.noteSession(data);
+      return;
+    }
+    if (type === "experimental.job.updated") {
+      const edge = this._subagents.job(rec(data["info"]), this.v2Base(event, null, null));
+      if (edge) await this.emit(edge);
+      return;
+    }
+
+    const eventSession = str(data["sessionID"]);
+    if (type === "session.tool.progress" && this._subagents.owns(eventSession)) {
+      this._subagents.noteToolEvent(data, null);
+    }
+    if (type === "session.inbox.enqueued" && this._subagents.owns(eventSession)) {
+      for (const delivery of this._subagents.deliveries(data, this.v2Base(event, null, null))) {
+        await this.emit(delivery);
+      }
+    }
+
+    // A subagent's own steps, nested under the call that started it. Held back
+    // until that link is known (it arrives on the call's first progress
+    // record, before the child starts work), so they never land in the
+    // parent's conversation.
+    if (eventSession !== this._sessionId) {
+      if (this._subagents.isChild(eventSession)) {
+        const launchingCall = this._subagents.launchingCall(eventSession!);
+        if (launchingCall) await this.emitV2Content(type, data, event, launchingCall);
+      }
+      return;
+    }
 
     if (type === "session.execution.started") {
       if (this._v2TurnWaiter) this._v2TurnWaiter.started = true;
+      // No send of ours is waiting: OpenCode started this turn by itself,
+      // which it does to hand a subagent's result back to the agent.
+      else if (!this._turnActive) await this.openResumeTurn(event);
       return;
     }
     if (type === "session.execution.succeeded") {
       this._v2TurnWaiter?.resolve({ status: "succeeded" });
+      await this.closeResumeTurn("completed", null, event);
       return;
     }
     if (type === "session.execution.failed") {
       this._v2TurnWaiter?.resolve({ status: "failed", error: data["error"] });
+      await this.closeResumeTurn("failed", v2ErrorMessage(data["error"]) || "OpenCode turn failed", event);
       return;
     }
     if (type === "session.execution.interrupted") {
       this._v2TurnWaiter?.resolve({ status: "interrupted", reason: str(data["reason"]) ?? undefined });
+      await this.closeResumeTurn("cancelled", null, event);
       return;
     }
     if (type === "session.idle") {
       if (this._v2TurnWaiter?.started) this._v2TurnWaiter.resolve({ status: "idle" });
+      await this.closeResumeTurn("completed", null, event);
       return;
     }
 
     if (!this._turnActive) return;
+    await this.emitV2Content(type, data, event, null);
+  }
 
-    const nowIso = new Date().toISOString();
-    const messageId = str(data["assistantMessageID"]);
-    const base = {
-      timestamp: nowIso,
+  /** Base fields for a v2 event on this session. */
+  private v2Base(
+    event: Record<string, unknown>,
+    messageId: string | null,
+    parentToolCallId: string | null,
+  ): BaseStreamEventFields {
+    return {
+      timestamp: new Date().toISOString(),
       providerType: "opencode",
       sessionId: this._sessionId,
       messageId,
+      eventId: null,
       turnId: null,
-      parentToolCallId: null,
+      parentToolCallId,
       raw: event,
     };
+  }
+
+  /**
+   * Text, reasoning and tool events, for this session (`parentToolCallId`
+   * null) or for a subagent (`parentToolCallId` = the call that started it).
+   */
+  private async emitV2Content(
+    type: string,
+    data: Record<string, unknown>,
+    event: Record<string, unknown>,
+    parentToolCallId: string | null,
+  ): Promise<void> {
+    const messageId = str(data["assistantMessageID"]);
+    if (!parentToolCallId && this._resumeTurn && messageId) this._resumeTurn.messageId = messageId;
+    const { eventId: _eventId, ...base } = this.v2Base(event, messageId, parentToolCallId);
 
     if (type === "session.text.delta") {
       const delta = typeof data["delta"] === "string" ? data["delta"] : "";
       if (!delta) return;
+      if (!parentToolCallId && this._resumeTurn) this._resumeTurn.text += delta;
       const ordinal = num(data["ordinal"]);
       await this.emit({
         type: "assistant",
@@ -491,6 +571,8 @@ class OpenCodeSession implements AgentSession {
       const content = isError
         ? (v2ErrorMessage(data["error"]) || v2ToolContentText(data["content"]) || "Tool error")
         : (v2ToolContentText(data["content"]) ?? "");
+      // A subagent call's result names the child it started.
+      this._subagents.noteToolEvent(data, content);
       await this.emit({
         type: "tool_result",
         toolCallId: callId,
@@ -502,6 +584,55 @@ class OpenCodeSession implements AgentSession {
         ...base,
       });
     }
+  }
+
+  /**
+   * Open a turn OpenCode started without a send from us, announced as
+   * `turn_start` with `trigger: "resume"` so a host sees the agent working
+   * and gets its reply. Every one is closed by `closeResumeTurn`.
+   */
+  private async openResumeTurn(event: Record<string, unknown>): Promise<void> {
+    if (this._state === "closed") return;
+    const turnId = `turn-${uuidv7()}`;
+    this._inFlight = new Promise<TurnResult>((resolve) => {
+      this._resumeTurn = { turnId, startedAt: Date.now(), text: "", messageId: null, resolve };
+    });
+    this._seenTextLen.clear();
+    this._emittedToolCall.clear();
+    this._emittedToolResult.clear();
+    this._v2ToolNames.clear();
+    this._turnActive = true;
+    this._state = "thinking";
+    await this.emit({ type: "turn_start", ...this.v2Base(event, null, null), turnId, trigger: "resume", eventId: `${turnId}:start` });
+  }
+
+  /** Settle a turn OpenCode started by itself: its `result`, then `turn_end`. No-op otherwise. */
+  private async closeResumeTurn(
+    status: "completed" | "failed" | "cancelled",
+    errorMessage: string | null,
+    event: Record<string, unknown>,
+  ): Promise<void> {
+    const turn = this._resumeTurn;
+    if (!turn) return;
+    this._resumeTurn = null;
+    const outcome: TurnResult = {
+      summary: turn.text.trim() || null,
+      costUsd: null,
+      status: status === "cancelled" ? "aborted" : status,
+      errorCode: status === "failed" ? "turn_failed" : null,
+      errorMessage,
+    };
+    await this.emitTerminal(outcome, { resumed: true, event, info: { id: turn.messageId } }, turn.startedAt);
+    await this.emit({
+      type: "turn_end",
+      ...this.v2Base(event, null, null),
+      turnId: turn.turnId,
+      trigger: "resume",
+      reason: status === "cancelled" ? "cancelled" : "result",
+      eventId: `${turn.turnId}:end`,
+    });
+    this.finishTurn();
+    turn.resolve(outcome);
   }
 
   private async reconcilePendingInput(): Promise<void> {
@@ -853,6 +984,9 @@ class OpenCodeSession implements AgentSession {
         /* a throwing handler must not break the stream */
       }
     }
+    // The plan follows the `todowrite` call that changed it.
+    const plan = ev ? this._plan(ev) : null;
+    if (plan) await this.emit(plan);
   }
 
   // -------------------------------------------------------------------------
@@ -1342,6 +1476,7 @@ class OpenCodeSession implements AgentSession {
   async close(): Promise<void> {
     this._state = "closed";
     this._inputAbort.abort("closed");
+    await this.closeResumeTurn("cancelled", "Session closed", {});
     // Abort an in-flight POST /message so close() doesn't leave it racing a
     // killed server (and so the turn settles as aborted, not a confusing error).
     if (this._activeController) {

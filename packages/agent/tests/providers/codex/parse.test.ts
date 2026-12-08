@@ -828,3 +828,52 @@ describe("MCP tool calls", () => {
     }), "thr-2")).toMatchObject({ type: "tool_result", toolCallId: "item_3", toolName: "mcp__docs__search", content: "3 hits", isError: false });
   });
 });
+
+describe("Codex plans", () => {
+  it("turns app-server turn/plan/updated into one plan event with the whole list", () => {
+    const event = parseCodexStreamLine(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "turn/plan/updated",
+      params: {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        explanation: "Found the cause first",
+        plan: [
+          { step: "Find why late events move a day", status: "completed" },
+          { step: "Group by the local day", status: "inProgress" },
+          { step: "Open the PR", status: "pending" },
+        ],
+      },
+    }));
+    expect(event).toMatchObject({
+      type: "plan",
+      explanation: "Found the cause first",
+      sessionId: "thread-1",
+      turnId: "turn-1",
+      steps: [
+        { id: "1", title: "Find why late events move a day", activeTitle: null, status: "completed" },
+        { id: "2", title: "Group by the local day", status: "in_progress" },
+        { id: "3", title: "Open the PR", status: "pending" },
+      ],
+    });
+  });
+
+  it("reads codex exec's todo_list item, as written on every edge", () => {
+    for (const type of ["item.started", "item.updated", "item.completed"]) {
+      const event = parseCodexStreamLine(JSON.stringify({
+        type,
+        item: { id: "item_1", type: "todo_list", items: [
+          { text: "Record the two-step plan", completed: true },
+          { text: "Reply with the confirmation", completed: false },
+        ] },
+      }));
+      expect(event).toMatchObject({
+        type: "plan",
+        steps: [
+          { title: "Record the two-step plan", status: "completed" },
+          { title: "Reply with the confirmation", status: "pending" },
+        ],
+      });
+    }
+  });
+});

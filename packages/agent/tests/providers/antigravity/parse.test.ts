@@ -156,9 +156,34 @@ describe("AgyStreamParser — step lifecycle", () => {
     const parser = new AgyStreamParser();
     const subagentInfo = { subagents: [{ type_name: "researcher", role: "docs", conversation_id: "child-1", log_uri: "file:///log" }] };
     const { events } = parser.parseLine(step({ step_index: 5, state: "DONE", step_type: "subagent", subagent_info: subagentInfo }));
-    expect(events[0]).toMatchObject({ type: "tool_call", name: "subagent", input: subagentInfo });
-    expect(events[1]).toMatchObject({ type: "tool_result", toolName: "subagent" });
-    expect(events[1]!.type === "tool_result" && JSON.parse(events[1]!.content)).toEqual(subagentInfo);
+    const call = events.find((e) => e.type === "tool_call");
+    const result = events.find((e) => e.type === "tool_result");
+    expect(call).toMatchObject({ type: "tool_call", name: "subagent", input: subagentInfo });
+    expect(result).toMatchObject({ type: "tool_result", toolName: "subagent" });
+    expect(result!.type === "tool_result" && JSON.parse(result!.content)).toEqual(subagentInfo);
+  });
+
+  it("reports each subagent of a step as a background task that runs while the step runs", () => {
+    const parser = new AgyStreamParser();
+    const subagentInfo = { subagents: [
+      { type_name: "researcher", role: "docs", conversation_id: "child-1" },
+      { type_name: "reviewer", conversation_id: "child-2" },
+    ] };
+    const open = parser.parseLine(step({ step_index: 5, state: "ACTIVE", step_type: "subagent", subagent_info: subagentInfo })).events;
+    const again = parser.parseLine(step({ step_index: 5, state: "ACTIVE", step_type: "subagent", subagent_info: subagentInfo })).events;
+    const done = parser.parseLine(step({ step_index: 5, state: "DONE", step_type: "subagent", subagent_info: subagentInfo })).events;
+    const tasks = (list: typeof open) => list.filter((e) => e.type === "background_task");
+    expect(tasks(open)).toMatchObject([
+      { taskId: "child-1", taskType: "subagent", phase: "started", status: "running", description: "docs", backgrounded: null, report: null },
+      { taskId: "child-2", phase: "started", status: "running", description: "reviewer" },
+    ]);
+    expect(tasks(again)).toEqual([]);
+    expect(tasks(done)).toMatchObject([
+      { taskId: "child-1", phase: "completed", status: "completed", report: null },
+      { taskId: "child-2", phase: "completed", status: "completed" },
+    ]);
+    const launch = open.find((e) => e.type === "tool_call");
+    expect(tasks(open).every((e) => e.type === "background_task" && e.toolUseId === (launch?.type === "tool_call" ? launch.toolCallId : null))).toBe(true);
   });
 
   it("drops user_input and checkpoint steps, and surfaces unknown step types once", () => {

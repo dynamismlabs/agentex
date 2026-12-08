@@ -28,6 +28,7 @@ export const codexProvider: ProviderModule = {
     cancelQueuedMessage: false,
     stopTask: false,
     backgroundTaskEvents: true,
+    planEvents: true,
     modes: true,
     goals: codexGoalCapability,
     durableSessions: true,
