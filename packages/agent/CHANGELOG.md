@@ -1,3 +1,8 @@
+## 0.0.59 - Plans in one-shot runs, subagents after a reconnect
+
+- **Claude and OpenCode one-shot runs report the plan.** `execute()` with `planTools` turned each engine's to-do tool on but never followed it, so only sessions sent `plan` events. Both now do, right after the call that changed the list, the same as their sessions. `opencode run --format json` sends each `todowrite` once, already finished, so the whole-list tracker also reads a finished part with no call before it (from `part.state`). Recorded from OpenCode 2.4.1, now a test fixture.
+- **An OpenCode session that reconnects keeps following a subagent it never saw created.** The call that continues the child names it, so that now proves the child belongs to the session. Before, everything the child did was dropped until a job update happened to arrive first.
+
 ## 0.0.58 - OpenCode resume turns end as session_closed on close
 
 - **Closing an OpenCode session during a turn it started by itself ends that turn as `session_closed`**, not `cancelled`. `cancelled` means the person stopped the turn. `session_closed` means the harness went away mid-turn, which is what Claude reports in the same case, so a host can tell the two apart: Ri says a cut-off chat stopped, and stays quiet when the person stopped it.

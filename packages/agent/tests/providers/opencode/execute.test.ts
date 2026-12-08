@@ -42,6 +42,25 @@ describe("executeOpenCodeProvider", () => {
     expect(outputs.length).toBeGreaterThan(0);
   });
 
+  it("reports the plan in a one-shot run, from opencode run's finished todowrite parts", async () => {
+    // Recorded from `opencode run --format json --standalone` on OpenCode 2.4.1
+    // with the todo tool on: each todowrite arrives once, already finished.
+    const events: StreamEvent[] = [];
+    const result = await executeOpenCodeProvider(makeCtx({
+      config: { command: MOCK_OPENCODE, planTools: true },
+      env: { MOCK_BEHAVIOR: "replay", MOCK_REPLAY_FILE: path.resolve(import.meta.dirname, "../../fixtures/opencode-run-todowrite.jsonl") },
+      onEvent: (event) => { events.push(event); },
+    }));
+    expect(result.status).toBe("completed");
+    const plans = events.filter((e): e is Extract<StreamEvent, { type: "plan" }> => e.type === "plan");
+    expect(plans.map((p) => p.steps.map((s) => `${s.status}:${s.title}`))).toEqual([
+      ["in_progress:Say hi", "pending:Say bye"],
+      ["completed:Say hi", "completed:Say bye"],
+    ]);
+    const first = events.findIndex((e) => e.type === "plan");
+    expect(events[first - 1]).toMatchObject({ type: "tool_result", toolName: "todowrite" });
+  });
+
   it("handles timeout", async () => {
     const result = await executeOpenCodeProvider(makeCtx({
       config: { command: MOCK_OPENCODE, timeoutSec: 1, graceSec: 1 },

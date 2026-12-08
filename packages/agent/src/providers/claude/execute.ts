@@ -1,9 +1,9 @@
 import { observeExecution } from "../../telemetry/integration.js";
-import { applyClaudePlanTools } from "./plan.js";
+import { applyClaudePlanTools, ClaudePlanTracker } from "./plan.js";
 import { observeServiceTierExecution } from "../../utils/service-tier.js";
 import { prepareClaudeServiceTier } from "./service-tier.js";
 import * as path from "node:path";
-import type { ExecutionContext, ExecutionResult } from "../../types.js";
+import type { ExecutionContext, ExecutionResult, StreamEvent } from "../../types.js";
 import { findBinary } from "../../utils/binary.js";
 import { buildEnv, ensurePathInEnv } from "../../utils/env.js";
 import { translateEndpoint } from "../../utils/endpoint.js";
@@ -174,6 +174,17 @@ async function executeClaudeProviderInner(ctx: ExecutionContext): Promise<Execut
     // Tracks the owning message id across --include-partial-messages stream
     // lines so deltas reconcile with their consolidated assistant event.
     const partialCtx: PartialStreamContext = { messageId: null };
+    // The plan follows the to-do call that changed it, as in a session.
+    const plan = new ClaudePlanTracker();
+    const emitParsed = async (event: StreamEvent): Promise<void> => {
+      if (!ctx.onEvent) return;
+      const tracked = trackToolName(event);
+      try { await ctx.onEvent(tracked); } catch { /* swallow */ }
+      const changed = plan.observe(tracked);
+      if (changed) {
+        try { await ctx.onEvent(changed); } catch { /* swallow */ }
+      }
+    };
 
     ctx.onLifecycle?.({ phase: "spawning" });
     const proc = await runChildProcess({
@@ -205,9 +216,7 @@ async function executeClaudeProviderInner(ctx: ExecutionContext): Promise<Execut
           for (const line of lines) {
             const trimmed = line.trim();
             if (!trimmed) continue;
-            for (const event of parseStreamLine(trimmed, partialCtx)) {
-              try { await ctx.onEvent(trackToolName(event)); } catch { /* swallow */ }
-            }
+            for (const event of parseStreamLine(trimmed, partialCtx)) await emitParsed(event);
           }
         }
       },
@@ -215,9 +224,7 @@ async function executeClaudeProviderInner(ctx: ExecutionContext): Promise<Execut
 
     // Parse remaining buffer
     if (lineBuffer.trim() && ctx.onEvent) {
-      for (const event of parseStreamLine(lineBuffer.trim())) {
-        try { await ctx.onEvent(trackToolName(event)); } catch { /* swallow */ }
-      }
+      for (const event of parseStreamLine(lineBuffer.trim(), partialCtx)) await emitParsed(event);
     }
 
     return proc;

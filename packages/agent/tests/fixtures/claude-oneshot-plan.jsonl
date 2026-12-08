@@ -1,0 +1,7 @@
+{"type":"system","subtype":"init","session_id":"mock-plan-1","model":"claude-sonnet-4-20250514"}
+{"type":"assistant","session_id":"mock-plan-1","message":{"id":"m_t1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"TaskCreate","input":{"subject":"Review the fix","activeForm":"Reviewing the fix"}}]}}
+{"type":"user","session_id":"mock-plan-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Task #1 created successfully: Review the fix","is_error":false}]}}
+{"type":"assistant","session_id":"mock-plan-1","message":{"id":"m_t2","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"TaskUpdate","input":{"taskId":"1","status":"in_progress"}}]}}
+{"type":"user","session_id":"mock-plan-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"Updated task #1 status","is_error":false}]}}
+{"type":"assistant","session_id":"mock-plan-1","message":{"id":"m_t3","role":"assistant","content":[{"type":"text","text":"Reviewing now."}]}}
+{"type":"result","subtype":"success","session_id":"mock-plan-1","result":"Reviewing now.","is_error":false,"total_cost_usd":0.001,"usage":{"input_tokens":10,"output_tokens":5}}

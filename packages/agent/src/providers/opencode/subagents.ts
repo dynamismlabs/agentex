@@ -108,13 +108,20 @@ export class OpenCodeSubagentTracker {
    * A tool event on a session this tracker owns. `session.tool.progress` (and
    * a success's `metadata`) names the child the call started; the success text
    * names it too ("…(sessionID: ses_…)"), as a fallback.
+   *
+   * The call also proves the child is ours: a session that reconnected after
+   * the child was created never saw its `session.created`, and would
+   * otherwise drop everything the child does from then on.
    */
   noteToolEvent(data: Record<string, unknown>, contentText: string | null): void {
     const callId = str(data["id"]);
-    if (!callId) return;
+    const session = str(data["sessionID"]);
+    if (!callId || !this.owns(session)) return;
     const child = str(rec(data["metadata"])?.["sessionID"])
       ?? (contentText ? /sessionID:\s*(ses_[A-Za-z0-9]+)/.exec(contentText)?.[1] ?? null : null);
-    if (child && this.parents.has(child)) this.launches.set(child, callId);
+    if (!child || child === session || child === this.rootSessionId()) return;
+    if (!this.parents.has(child)) this.parents.set(child, session!);
+    this.launches.set(child, callId);
   }
 
   /** `experimental.job.updated` → a lifecycle edge, or null when the job is not one of ours. */

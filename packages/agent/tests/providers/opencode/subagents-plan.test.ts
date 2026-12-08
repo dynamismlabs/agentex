@@ -108,6 +108,25 @@ describe("OpenCode 2 subagents and plans (recorded run)", () => {
     expect(events.filter((e) => e.type === "background_task" && e.phase === "started").map((e) => e.type === "background_task" && e.toolUseId)).toEqual(["call_first", "call_followup"]);
     expect(events.filter((e) => e.type === "assistant").map((e) => e.parentToolCallId)).toEqual(["call_first", "call_followup"]);
   });
+
+  it("follows a child created before the session reconnected", async () => {
+    // A session that attaches after the child exists never sees its session.created.
+    // The agent continues that child: the call names it, and its reply follows
+    // before any job update does.
+    const events: StreamEvent[] = [];
+    const s = session(events);
+    await s.handleV2Sse({ type: "session.tool.progress", data: { sessionID: ROOT, id: "call_followup", metadata: { sessionID: CHILD } } });
+    await s.handleV2Sse({ type: "session.text.delta", data: { sessionID: CHILD, assistantMessageID: "m1", ordinal: 0, delta: "still here" } });
+    expect(events.filter((e) => e.type === "assistant").map((e) => [e.parentToolCallId, e.type === "assistant" && e.text])).toEqual([["call_followup", "still here"]]);
+  });
+
+  it("never adopts a session named by a call on a session it doesn't own", async () => {
+    const events: StreamEvent[] = [];
+    const s = session(events);
+    await s.handleV2Sse({ type: "session.tool.progress", data: { sessionID: "ses_other", id: "call_x", metadata: { sessionID: "ses_theirs" } } });
+    await s.handleV2Sse({ type: "session.text.delta", data: { sessionID: "ses_theirs", assistantMessageID: "m", ordinal: 0, delta: "not ours" } });
+    expect(events).toEqual([]);
+  });
 });
 
 describe("OpenCode 2 turns it starts by itself", () => {

@@ -84,9 +84,15 @@ export function samePlan(a: readonly PlanStep[], b: readonly PlanStep[]): boolea
  * `todos` is the entire list. Feed every event in order; returns the `plan`
  * event to emit after a successful call that changed the list, else null.
  *
- * Reads the list the provider confirmed (`raw.data.metadata.todos`, OpenCode
- * 2's success record) when present, else the call's own input. A subagent's
- * list (`parentToolCallId` set) is its own, not the session's plan.
+ * Reads the list the provider confirmed when present, else the call's own
+ * input. A subagent's list (`parentToolCallId` set) is its own, not the
+ * session's plan.
+ *
+ * Two shapes, both verified on OpenCode 2.4.1. The server's event feed sends
+ * the call, then a success record with `data.metadata.todos`. `opencode run
+ * --format json` sends one finished `tool_use` part only, with the call's
+ * input and the confirmed list both under `part.state`, so a result with no
+ * call before it is read from there.
  */
 export function createWholeListPlanTracker(
   toolNames: ReadonlySet<string>,
@@ -104,11 +110,19 @@ export function createWholeListPlanTracker(
       }
       return null;
     }
-    if (event.type !== "tool_result" || !event.toolCallId || !inputs.has(event.toolCallId)) return null;
-    const input = inputs.get(event.toolCallId);
+    if (event.type !== "tool_result" || !event.toolCallId) return null;
+    const seen = inputs.has(event.toolCallId);
+    // A finished part with no call before it (`opencode run`).
+    const finishedOnly = !seen && !!event.toolName && toolNames.has(event.toolName) && !event.parentToolCallId;
+    if (!seen && !finishedOnly) return null;
+    const state = record(record(record(event.raw)?.["part"])?.["state"]);
+    const input = seen ? inputs.get(event.toolCallId) : record(state?.["input"])?.["todos"];
     inputs.delete(event.toolCallId);
     if (event.isError) return null;
-    const confirmed = record(record(record(event.raw)?.["data"])?.["metadata"])?.["todos"];
+    const stateMeta = record(state?.["metadata"]);
+    const confirmed = record(record(record(event.raw)?.["data"])?.["metadata"])?.["todos"]
+      ?? record(stateMeta?.["metadata"])?.["todos"]
+      ?? stateMeta?.["todos"];
     const steps = planStepsFromTodos(confirmed ?? input);
     if (!steps || samePlan(steps, current)) return null;
     current = steps;

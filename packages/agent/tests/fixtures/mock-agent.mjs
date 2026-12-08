@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Mock agent script that mimics Claude/Codex CLI behavior for integration tests.
-// Ignores all CLI args. Behavior controlled by MOCK_BEHAVIOR env var.
+// Ignores all CLI args. Behavior controlled by MOCK_BEHAVIOR env var
+// ("replay" prints the recorded stream in MOCK_REPLAY_FILE).
 // Format controlled by MOCK_FORMAT env var: "claude" (default), "codex", "gemini", "cursor", "opencode", "pi"
 // When MOCK_DUMP_STDIN_TO is set, received stdin is written to that path before
 // emitting — lets tests assert on the prompt.
@@ -77,6 +78,12 @@ process.stdin.on("data", (chunk) => { stdin += chunk; });
 process.stdin.on("end", () => {
   if (dumpStdinTo) {
     try { fs.writeFileSync(dumpStdinTo, stdin); } catch { /* swallow */ }
+  }
+  // MOCK_BEHAVIOR=replay prints MOCK_REPLAY_FILE (a recorded stream, one JSON
+  // line each) as the CLI's output, in any format.
+  if (behavior === "replay") {
+    process.stdout.write(fs.readFileSync(process.env.MOCK_REPLAY_FILE, "utf-8"));
+    process.exit(0);
   }
   if (format === "codex") {
     emitCodex();
