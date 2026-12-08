@@ -1,3 +1,7 @@
+## 0.0.58 - OpenCode resume turns end as session_closed on close
+
+- **Closing an OpenCode session during a turn it started by itself ends that turn as `session_closed`**, not `cancelled`. `cancelled` means the person stopped the turn. `session_closed` means the harness went away mid-turn, which is what Claude reports in the same case, so a host can tell the two apart: Ri says a cut-off chat stopped, and stays quiet when the person stopped it.
+
 ## 0.0.57 - Plans and subagents for every engine
 
 - **New `plan` event: the agent's to-do list, the same shape for every engine.** Each change carries the whole current list (`steps: { id, title, activeTitle, status }[]`, `explanation`), so a host keeps the latest. Claude builds its list one TaskCreate / TaskUpdate call at a time; agentex follows the calls and reports a change once the result confirms it, and a TaskList result restores the whole list after a resume. Codex's `turn/plan/updated` (and `codex exec`'s `todo_list` item) and OpenCode's `todowrite` arrive in the same shape. Providers that report it advertise `capabilities.planEvents`.

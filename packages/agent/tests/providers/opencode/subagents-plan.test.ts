@@ -154,7 +154,8 @@ describe("OpenCode 2 turns it starts by itself", () => {
     expect(s._turnActive).toBe(false);
     expect(events.map((e) => e.type)).toEqual(["turn_start", "result", "turn_end"]);
     expect(events[1]).toMatchObject({ terminalReason: "aborted" });
-    expect(events[2]).toMatchObject({ reason: "cancelled" });
+    // The session went down under the turn: cut off, not a person's stop (Claude's reason too).
+    expect(events[2]).toMatchObject({ reason: "session_closed" });
   });
 
   it("does not open one for an execution our own send started", async () => {

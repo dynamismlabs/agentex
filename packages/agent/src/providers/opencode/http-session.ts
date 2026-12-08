@@ -611,6 +611,11 @@ export class OpenCodeSession implements AgentSession {
     status: "completed" | "failed" | "cancelled",
     errorMessage: string | null,
     event: Record<string, unknown>,
+    /**
+     * `session_closed` when the session itself went down mid-turn, as Claude
+     * reports it: a host treats that as work cut off, not a person's stop.
+     */
+    endReason?: "session_closed",
   ): Promise<void> {
     const turn = this._resumeTurn;
     if (!turn) return;
@@ -628,7 +633,7 @@ export class OpenCodeSession implements AgentSession {
       ...this.v2Base(event, null, null),
       turnId: turn.turnId,
       trigger: "resume",
-      reason: status === "cancelled" ? "cancelled" : "result",
+      reason: endReason ?? (status === "cancelled" ? "cancelled" : "result"),
       eventId: `${turn.turnId}:end`,
     });
     this.finishTurn();
@@ -1476,7 +1481,7 @@ export class OpenCodeSession implements AgentSession {
   async close(): Promise<void> {
     this._state = "closed";
     this._inputAbort.abort("closed");
-    await this.closeResumeTurn("cancelled", "Session closed", {});
+    await this.closeResumeTurn("cancelled", "Session closed", {}, "session_closed");
     // Abort an in-flight POST /message so close() doesn't leave it racing a
     // killed server (and so the turn settles as aborted, not a confusing error).
     if (this._activeController) {
