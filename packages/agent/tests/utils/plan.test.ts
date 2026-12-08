@@ -72,4 +72,17 @@ describe("createWholeListPlanTracker", () => {
     track(call("c4", [{ content: "B", status: "pending" }], "parent"));
     expect(track(result("c4"))).toBeNull();
   });
+
+  it("reads a finished part with no call before it, as opencode run sends one", () => {
+    const track = createWholeListPlanTracker(new Set(["todowrite"]));
+    const part = (todos: unknown) => ({ part: { tool: "todowrite", state: {
+      status: "completed", input: { todos }, metadata: { metadata: { todos } },
+    } } });
+    expect(track(result("r1", part([{ content: "A", status: "in_progress" }])))).toMatchObject({
+      type: "plan", steps: [{ title: "A", status: "in_progress" }], eventId: "r1:plan",
+    });
+    // Another tool's result, or a subagent's own list, is not the plan.
+    expect(track({ ...result("r2", part([{ content: "B", status: "pending" }])), toolName: "read" } as StreamEvent)).toBeNull();
+    expect(track({ ...result("r3", part([{ content: "B", status: "pending" }])), parentToolCallId: "parent" } as StreamEvent)).toBeNull();
+  });
 });

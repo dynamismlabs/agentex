@@ -1,7 +1,8 @@
 import { observeExecution } from "../../telemetry/integration.js";
 import { withOpenCodePlanTool } from "./plan-tool.js";
+import { createWholeListPlanTracker } from "../../utils/plan.js";
 import * as path from "node:path";
-import type { ExecutionContext, ExecutionResult } from "../../types.js";
+import type { ExecutionContext, ExecutionResult, StreamEvent } from "../../types.js";
 import { findBinary } from "../../utils/binary.js";
 import { buildEnv, ensurePathInEnv } from "../../utils/env.js";
 import { runChildProcess, deriveErrorCode } from "../../utils/process.js";
@@ -189,6 +190,16 @@ async function executeOpenCodeProviderInner(ctx: ExecutionContext): Promise<Exec
   const runAttempt = async (resumeSessionId: string | null) => {
     const args = buildArgs(resumeSessionId);
     let lineBuffer = "";
+    // The plan follows the `todowrite` call that changed it, as in a session.
+    const trackPlan = createWholeListPlanTracker(new Set(["todowrite"]));
+    const emitParsed = async (event: StreamEvent | null): Promise<void> => {
+      if (!event || !ctx.onEvent) return;
+      try { await ctx.onEvent(event); } catch { /* swallow */ }
+      const plan = trackPlan(event);
+      if (plan) {
+        try { await ctx.onEvent(plan); } catch { /* swallow */ }
+      }
+    };
 
     ctx.onLifecycle?.({ phase: "spawning" });
     const proc = await runChildProcess({
@@ -217,20 +228,14 @@ async function executeOpenCodeProviderInner(ctx: ExecutionContext): Promise<Exec
           for (const line of lines) {
             const trimmed = line.trim();
             if (!trimmed) continue;
-            const event = parseOpenCodeStreamLine(trimmed);
-            if (event) {
-              try { await ctx.onEvent(event); } catch { /* swallow */ }
-            }
+            await emitParsed(parseOpenCodeStreamLine(trimmed));
           }
         }
       },
     });
 
     if (lineBuffer.trim() && ctx.onEvent) {
-      const event = parseOpenCodeStreamLine(lineBuffer.trim());
-      if (event) {
-        try { await ctx.onEvent(event); } catch { /* swallow */ }
-      }
+      await emitParsed(parseOpenCodeStreamLine(lineBuffer.trim()));
     }
 
     return proc;

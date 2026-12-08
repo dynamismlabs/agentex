@@ -60,6 +60,22 @@ describe("executeClaudeProvider", () => {
     expect(result.billingType).toBe("api");
   });
 
+  it("reports the plan in a one-shot run, right after each to-do call that changed it", async () => {
+    const events: StreamEvent[] = [];
+    const result = await executeClaudeProvider(makeCtx({
+      config: { command: MOCK_AGENT, planTools: true },
+      env: { MOCK_BEHAVIOR: "replay", MOCK_REPLAY_FILE: path.resolve(import.meta.dirname, "../../fixtures/claude-oneshot-plan.jsonl") },
+      onEvent: (event) => { events.push(event); },
+    }));
+    expect(result.status).toBe("completed");
+    const order = events.map((e) => e.type).filter((t) => t === "tool_result" || t === "plan");
+    expect(order).toEqual(["tool_result", "plan", "tool_result", "plan"]);
+    expect(events.filter((e) => e.type === "plan").at(-1)).toMatchObject({
+      type: "plan",
+      steps: [{ id: "1", title: "Review the fix", activeTitle: "Reviewing the fix", status: "in_progress" }],
+    });
+  });
+
   it("handles max_turns error", async () => {
     const result = await executeClaudeProvider(makeCtx({
       config: { command: MOCK_AGENT },
