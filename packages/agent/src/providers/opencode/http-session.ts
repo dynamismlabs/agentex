@@ -115,7 +115,13 @@ export class OpenCodeSession implements AgentSession {
   private readonly _v2ToolNames = new Map<string, string>();
   private _v2TurnWaiter: V2TurnWaiter | null = null;
   /** A turn OpenCode opened by itself (a subagent's result coming back), until it settles. */
-  private _resumeTurn: { turnId: string; startedAt: number; text: string } | null = null;
+  private _resumeTurn: {
+    turnId: string;
+    startedAt: number;
+    text: string;
+    messageId: string | null;
+    resolve: (outcome: TurnResult) => void;
+  } | null = null;
   /** This session's subagents: lifecycle, results and the call that started each. */
   private readonly _subagents = new OpenCodeSubagentTracker(() => this._sessionId);
   /** The agent's plan, from its `todowrite` calls. */
@@ -496,6 +502,7 @@ export class OpenCodeSession implements AgentSession {
     parentToolCallId: string | null,
   ): Promise<void> {
     const messageId = str(data["assistantMessageID"]);
+    if (!parentToolCallId && this._resumeTurn && messageId) this._resumeTurn.messageId = messageId;
     const { eventId: _eventId, ...base } = this.v2Base(event, messageId, parentToolCallId);
 
     if (type === "session.text.delta") {
@@ -587,7 +594,13 @@ export class OpenCodeSession implements AgentSession {
   private async openResumeTurn(event: Record<string, unknown>): Promise<void> {
     if (this._state === "closed") return;
     const turnId = `turn-${uuidv7()}`;
-    this._resumeTurn = { turnId, startedAt: Date.now(), text: "" };
+    this._inFlight = new Promise<TurnResult>((resolve) => {
+      this._resumeTurn = { turnId, startedAt: Date.now(), text: "", messageId: null, resolve };
+    });
+    this._seenTextLen.clear();
+    this._emittedToolCall.clear();
+    this._emittedToolResult.clear();
+    this._v2ToolNames.clear();
     this._turnActive = true;
     this._state = "thinking";
     await this.emit({ type: "turn_start", ...this.v2Base(event, null, null), turnId, trigger: "resume", eventId: `${turnId}:start` });
@@ -609,7 +622,7 @@ export class OpenCodeSession implements AgentSession {
       errorCode: status === "failed" ? "turn_failed" : null,
       errorMessage,
     };
-    await this.emitTerminal(outcome, { resumed: true, event }, turn.startedAt);
+    await this.emitTerminal(outcome, { resumed: true, event, info: { id: turn.messageId } }, turn.startedAt);
     await this.emit({
       type: "turn_end",
       ...this.v2Base(event, null, null),
@@ -619,6 +632,7 @@ export class OpenCodeSession implements AgentSession {
       eventId: `${turn.turnId}:end`,
     });
     this.finishTurn();
+    turn.resolve(outcome);
   }
 
   private async reconcilePendingInput(): Promise<void> {
@@ -1462,6 +1476,7 @@ export class OpenCodeSession implements AgentSession {
   async close(): Promise<void> {
     this._state = "closed";
     this._inputAbort.abort("closed");
+    await this.closeResumeTurn("cancelled", "Session closed", {});
     // Abort an in-flight POST /message so close() doesn't leave it racing a
     // killed server (and so the turn settles as aborted, not a confusing error).
     if (this._activeController) {

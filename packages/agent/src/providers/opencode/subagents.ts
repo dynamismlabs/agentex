@@ -114,7 +114,7 @@ export class OpenCodeSubagentTracker {
     if (!callId) return;
     const child = str(rec(data["metadata"])?.["sessionID"])
       ?? (contentText ? /sessionID:\s*(ses_[A-Za-z0-9]+)/.exec(contentText)?.[1] ?? null : null);
-    if (child && this.parents.has(child) && !this.launches.has(child)) this.launches.set(child, callId);
+    if (child && this.parents.has(child)) this.launches.set(child, callId);
   }
 
   /** `experimental.job.updated` → a lifecycle edge, or null when the job is not one of ours. */

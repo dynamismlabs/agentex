@@ -15,6 +15,9 @@ const fixture = readFileSync(fileURLToPath(new URL("../../fixtures/opencode-v2-s
 interface Internals {
   _sessionId: string | null;
   _turnActive: boolean;
+  state: string;
+  drain(): Promise<void>;
+  close(): Promise<void>;
   _v2TurnWaiter: { started: boolean; resolve: (value: unknown) => void; promise: Promise<unknown> } | null;
   handleV2Sse(event: Record<string, unknown>): Promise<void>;
 }
@@ -91,6 +94,20 @@ describe("OpenCode 2 subagents and plans (recorded run)", () => {
     } } } });
     expect(events).toEqual([]);
   });
+
+  it("attributes a continued child and its steps to the new call", async () => {
+    const events: StreamEvent[] = [];
+    const s = session(events);
+    await s.handleV2Sse({ type: "session.created", data: { sessionID: CHILD, parentID: ROOT } });
+    for (const call of ["call_first", "call_followup"]) {
+      await s.handleV2Sse({ type: "session.tool.progress", data: { sessionID: ROOT, id: call, metadata: { sessionID: CHILD } } });
+      await s.handleV2Sse({ type: "experimental.job.updated", data: { info: { kind: "subagent", childSessionID: CHILD, sessionID: ROOT, status: "running" } } });
+      await s.handleV2Sse({ type: "session.text.delta", data: { sessionID: CHILD, assistantMessageID: call, ordinal: 0, delta: "reply" } });
+      await s.handleV2Sse({ type: "experimental.job.updated", data: { info: { kind: "subagent", childSessionID: CHILD, sessionID: ROOT, status: "completed" } } });
+    }
+    expect(events.filter((e) => e.type === "background_task" && e.phase === "started").map((e) => e.type === "background_task" && e.toolUseId)).toEqual(["call_first", "call_followup"]);
+    expect(events.filter((e) => e.type === "assistant").map((e) => e.parentToolCallId)).toEqual(["call_first", "call_followup"]);
+  });
 });
 
 describe("OpenCode 2 turns it starts by itself", () => {
@@ -104,10 +121,40 @@ describe("OpenCode 2 turns it starts by itself", () => {
 
     expect(events.map((e) => e.type)).toEqual(["turn_start", "assistant", "result", "turn_end"]);
     expect(events[0]).toMatchObject({ type: "turn_start", trigger: "resume" });
-    expect(events[2]).toMatchObject({ type: "result", text: "The helper said blue.", isError: false });
+    expect(events[2]).toMatchObject({ type: "result", text: "The helper said blue.", isError: false, messageId: "msg_1", eventId: "msg_1:result" });
     expect(events[3]).toMatchObject({ type: "turn_end", trigger: "resume", reason: "result" });
     expect(events[3]!.type === "turn_end" && events[0]!.type === "turn_start" && events[3]!.turnId).toBe(events[0]!.type === "turn_start" ? events[0]!.turnId : null);
     expect(s._turnActive).toBe(false);
+  });
+
+  it("drains a resumed turn only after its result and turn end", async () => {
+    const events: StreamEvent[] = [];
+    const s = session(events);
+    await s.handleV2Sse({ type: "session.execution.started", data: { sessionID: ROOT } });
+    let drained = false;
+    const pending = s.drain().then(() => { drained = true; });
+    await Promise.resolve();
+    expect(drained).toBe(false);
+    expect(s.state).toBe("thinking");
+    await s.handleV2Sse({ type: "session.text.delta", data: { sessionID: ROOT, assistantMessageID: "msg_resume", ordinal: 0, delta: "Done" } });
+    await s.handleV2Sse({ type: "session.execution.succeeded", data: { sessionID: ROOT } });
+    await pending;
+    expect(s.state).toBe("closed");
+    expect(s._turnActive).toBe(false);
+    expect(events.map((e) => e.type)).toEqual(["turn_start", "assistant", "result", "turn_end"]);
+  });
+
+  it("settles a resumed turn exactly once when explicitly closed", async () => {
+    const events: StreamEvent[] = [];
+    const s = session(events);
+    await s.handleV2Sse({ type: "session.execution.started", data: { sessionID: ROOT } });
+    await s.close();
+    await s.close();
+    expect(s.state).toBe("closed");
+    expect(s._turnActive).toBe(false);
+    expect(events.map((e) => e.type)).toEqual(["turn_start", "result", "turn_end"]);
+    expect(events[1]).toMatchObject({ terminalReason: "aborted" });
+    expect(events[2]).toMatchObject({ reason: "cancelled" });
   });
 
   it("does not open one for an execution our own send started", async () => {
