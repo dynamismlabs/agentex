@@ -25,7 +25,7 @@ async function tmp(label: string): Promise<string> {
 }
 
 describe("workspace.archive (git)", () => {
-  it("with { force: true } removes the worktree and prunes the source's stale tracking", async () => {
+  it("with { force: true } removes the worktree and the source's record of it", async () => {
     const root = await tmp("git-archive-force");
     const sourcePath = path.join(root, "source");
     const wsPath = path.join(root, "ws");
@@ -44,7 +44,7 @@ describe("workspace.archive (git)", () => {
     expect(await pathExists(wsPath)).toBe(false);
 
     // Source still has the branch (slice 2 doesn't delete branches), but worktree
-    // tracking is pruned — `git worktree list` should not include wsPath.
+    // tracking is gone — `git worktree list` should not include wsPath.
     const { git } = await import("../git-helpers.js");
     const { stdout } = await git(sourcePath, "worktree", "list");
     expect(stdout).not.toContain(wsPath);
@@ -190,7 +190,7 @@ describe("workspace.archive (git)", () => {
     await workspace.archive(wsPath, { force: true });
   });
 
-  it("missing-on-disk + opts.source runs `git worktree prune` on source", async () => {
+  it("missing-on-disk + opts.source clears the source's stale record of it", async () => {
     const root = await tmp("git-archive-missing-prune");
     const sourcePath = path.join(root, "source");
     const wsPath = path.join(root, "ws");
@@ -213,6 +213,63 @@ describe("workspace.archive (git)", () => {
     const { git } = await import("../git-helpers.js");
     const { stdout } = await git(sourcePath, "worktree", "list");
     expect(stdout).not.toContain(wsPath);
+  });
+
+  it("missing-on-disk + opts.source is a no-op when the source has no record of it", async () => {
+    const root = await tmp("git-archive-missing-unknown");
+    const sourcePath = path.join(root, "source");
+    await setupSimpleRepo(sourcePath);
+
+    await expect(
+      workspace.archive(path.join(root, "never-existed"), { source: sourcePath }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("missing-on-disk + opts.source leaves a locked worktree's record alone", async () => {
+    const root = await tmp("git-archive-missing-locked");
+    const sourcePath = path.join(root, "source");
+    const wsPath = path.join(root, "ws");
+    await setupSimpleRepo(sourcePath);
+    await workspace.create({ kind: "git", source: sourcePath, baseBranch: "main", path: wsPath, branch: "feature/locked" });
+    await git(sourcePath, "worktree", "lock", wsPath);
+    await fs.rm(wsPath, { recursive: true, force: true });
+
+    await workspace.archive(wsPath, { source: sourcePath });
+
+    const { stdout } = await git(sourcePath, "worktree", "list", "--porcelain");
+    expect(stdout).toContain("feature/locked");
+  });
+
+  // A worktree on a drive that isn't connected looks deleted to git. Archiving
+  // another workspace must not make git forget it, or git stops working in it
+  // once the drive is back.
+  it.each([
+    ["the path exists", async (wsPath: string) => workspace.archive(wsPath, { force: true })],
+    ["the path is missing", async (wsPath: string, source: string) => {
+      await fs.rm(wsPath, { recursive: true, force: true });
+      await workspace.archive(wsPath, { source });
+    }],
+  ])("leaves other worktrees that are missing for now alone, when %s", async (_, archive) => {
+    const root = await tmp("git-archive-away");
+    const sourcePath = path.join(root, "source");
+    const drive = path.join(root, "drive");
+    const onDrive = path.join(drive, "ws-away");
+    const wsPath = path.join(root, "ws");
+    await setupSimpleRepo(sourcePath);
+    await workspace.create({ kind: "git", source: sourcePath, baseBranch: "main", path: onDrive, branch: "feature/away" });
+    await workspace.create({ kind: "git", source: sourcePath, baseBranch: "main", path: wsPath, branch: "feature/here" });
+    await writeUtf8(path.join(onDrive, "unsaved.txt"), "not committed\n");
+
+    await fs.rename(drive, `${drive}-unplugged`);
+    await archive(wsPath, sourcePath);
+    await fs.rename(`${drive}-unplugged`, drive);
+
+    const back = await workspace.open(onDrive);
+    if (back.kind !== "git") throw new Error("expected git workspace");
+    expect(back.git.branch).toBe("feature/away");
+    expect((await back.git.status()).untracked).toEqual(["unsaved.txt"]);
+    const { stdout } = await git(sourcePath, "worktree", "list", "--porcelain");
+    expect(stdout).not.toContain("feature/here");
   });
 
   it("missing-on-disk without opts.source is a no-op", async () => {
@@ -386,7 +443,7 @@ describe("workspace.archive (git)", () => {
       expect(await pathExists(wsPath)).toBe(false);
       expect(await branchRefExists(sourcePath, "feature/unmerged")).toBe(true);
 
-      // The path is now missing on disk, so re-archiving is the prune-only
+      // The path is now missing on disk, so re-archiving is the record-only
       // no-op and does NOT retry the deletion — the branch persists until
       // removed directly. (Passing force on the first call would have deleted
       // it; here we clean up out-of-band.)
@@ -413,7 +470,7 @@ describe("workspace.archive (git)", () => {
       // User deleted the worktree dir out-of-band.
       await fs.rm(wsPath, { recursive: true, force: true });
 
-      // Missing-on-disk path: archive prunes stale tracking but deleteBranch is
+      // Missing-on-disk path: archive clears stale tracking but deleteBranch is
       // a documented no-op — there's no live HEAD to read the branch name from.
       await workspace.archive(wsPath, { source: sourcePath, deleteBranch: true });
 

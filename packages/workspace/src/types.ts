@@ -475,12 +475,13 @@ export interface ArchiveOptions {
    * For git workspaces only:
    *  - When the path exists: overrides the source auto-resolved from the `.git` pointer.
    *  - When the path is missing on disk (multi-device case): the source the
-   *    library should `git worktree prune` against to clean stale tracking.
+   *    library should clear its stale record of that worktree from. Other
+   *    worktrees' records are left alone, missing from disk or not.
    */
   source?: string;
   /**
-   * For git workspaces only. When `true`, after the worktree is removed and
-   * pruned the library also deletes the branch ref in the source repo. Default
+   * For git workspaces only. When `true`, after the worktree is removed the
+   * library also deletes the branch ref in the source repo. Default
    * `false` preserves the historical behavior (vanilla `git worktree remove`
    * leaves the branch behind).
    *
@@ -494,7 +495,7 @@ export interface ArchiveOptions {
    * because git refuses to delete a branch checked out in a live worktree. So
    * if it fails, the worktree is already gone but the branch ref (and its
    * commits) survives. The path is now missing on disk, which means a re-run
-   * of `archive` takes the prune-only no-op branch and will *not* retry the
+   * of `archive` only clears the stale record and will *not* retry the
    * deletion — the surviving branch must be removed directly (e.g.
    * `git branch -D <branch>` in the source) once you've confirmed the work is
    * safe to drop. Pass `force: true` on the first call to avoid this entirely.
