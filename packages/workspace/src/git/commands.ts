@@ -189,8 +189,21 @@ export async function worktreeRemove(args: {
   await execFileSafe("git", argv, { cwd: args.cwd });
 }
 
-export async function worktreePrune(cwd: string): Promise<void> {
-  await execFileSafe("git", ["worktree", "prune"], { cwd });
+/**
+ * Drop the source's record of one worktree whose directory is already gone,
+ * leaving every other worktree's record alone. No-op when there is no record
+ * of it, or it is locked (locking is how git keeps a record on purpose).
+ */
+export async function worktreeForget(args: { cwd: string; path: string }): Promise<void> {
+  try {
+    // In English, so the message below can be matched whatever the person's locale.
+    await execFileSafe("git", ["worktree", "remove", "--force", args.path], {
+      cwd: args.cwd,
+      env: { ...process.env, LC_ALL: "C" },
+    });
+  } catch (err) {
+    if (!/is not a working tree|locked working tree/.test(String((err as Error).message))) throw err;
+  }
 }
 
 /* -------------------------------------------------------------------------- */

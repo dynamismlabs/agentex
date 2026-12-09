@@ -19,7 +19,7 @@ import {
   sparseCheckoutSet,
   worktreeAdd,
   worktreeAddExisting,
-  worktreePrune,
+  worktreeForget,
   worktreeRemove,
 } from "./git/commands.js";
 import { ensureContextExcluded } from "./git/info-exclude.js";
@@ -306,10 +306,10 @@ async function archive(absolutePath: string, opts: ArchiveOptions = {}): Promise
   if (opts.source !== undefined) assertAbsolutePath(opts.source, "source");
 
   if (!(await pathExists(absolutePath))) {
-    // Missing on disk: bare → no-op; git (signaled by opts.source) → prune.
+    // Missing on disk: bare → no-op; git (signaled by opts.source) → clear the
+    // record the source keeps of it.
     if (opts.source !== undefined) {
-      const sourceReal = await canonicalize(opts.source);
-      await worktreePrune(sourceReal);
+      await worktreeForget({ cwd: await canonicalize(opts.source), path: absolutePath });
     }
     return;
   }
@@ -372,8 +372,11 @@ async function archiveGit(wsPath: string, opts: ArchiveOptions): Promise<void> {
     source,
   });
 
+  // This clears the source's record of the worktree too. Never `git worktree
+  // prune` here: it drops the record of every worktree that isn't on disk right
+  // now, so archiving one workspace would break git in the others on a drive
+  // that isn't connected.
   await worktreeRemove({ cwd: source, path: wsPath, force: opts.force === true });
-  await worktreePrune(source);
 
   // `git worktree remove` leaves the branch ref behind. If the consumer asked
   // for full cleanup, drop it now — but only if it still exists (it may have
