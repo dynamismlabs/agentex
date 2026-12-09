@@ -196,8 +196,9 @@ export async function worktreeRemove(args: {
  */
 export async function worktreeForget(args: { cwd: string; path: string }): Promise<void> {
   try {
-    // In English, so the message below can be matched whatever the person's locale.
-    await execFileSafe("git", ["worktree", "remove", "--force", args.path], {
+    // Without --force, so a directory that turned up this instant isn't deleted
+    // with work in it. In English, so the message below matches in any locale.
+    await execFileSafe("git", ["worktree", "remove", args.path], {
       cwd: args.cwd,
       env: { ...process.env, LC_ALL: "C" },
     });
