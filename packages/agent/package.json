@@ -4,12 +4,12 @@
   "description": "Programmatic execution of AI coding agents including Claude Code, Codex, Cursor, OpenCode, and Antigravity",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dynamismlabs/agentex.git",
+    "url": "git+https://github.com/treyhuffine/agentex.git",
     "directory": "packages/agent"
   },
-  "homepage": "https://github.com/dynamismlabs/agentex/tree/main/packages/agent#readme",
+  "homepage": "https://github.com/treyhuffine/agentex/tree/main/packages/agent#readme",
   "bugs": {
-    "url": "https://github.com/dynamismlabs/agentex/issues"
+    "url": "https://github.com/treyhuffine/agentex/issues"
   },
   "type": "module",
   "exports": {

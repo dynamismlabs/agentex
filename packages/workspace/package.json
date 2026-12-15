@@ -4,12 +4,12 @@
   "description": "Isolation and lifecycle primitives for agent workspaces (bare directories and git worktrees)",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dynamismlabs/agentex.git",
+    "url": "git+https://github.com/treyhuffine/agentex.git",
     "directory": "packages/workspace"
   },
-  "homepage": "https://github.com/dynamismlabs/agentex/tree/main/packages/workspace#readme",
+  "homepage": "https://github.com/treyhuffine/agentex/tree/main/packages/workspace#readme",
   "bugs": {
-    "url": "https://github.com/dynamismlabs/agentex/issues"
+    "url": "https://github.com/treyhuffine/agentex/issues"
   },
   "type": "module",
   "exports": {
