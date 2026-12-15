@@ -1,3 +1,7 @@
+## 0.0.60 - Personal repository metadata
+
+- Update the repository, homepage and issue links to `treyhuffine/agentex` after the GitHub ownership transfer. No runtime changes.
+
 ## 0.0.59 - Plans in one-shot runs, subagents after a reconnect
 
 - **Claude and OpenCode one-shot runs report the plan.** `execute()` with `planTools` turned each engine's to-do tool on but never followed it, so only sessions sent `plan` events. Both now do, right after the call that changed the list, the same as their sessions. `opencode run --format json` sends each `todowrite` once, already finished, so the whole-list tracker also reads a finished part with no call before it (from `part.state`). Recorded from OpenCode 2.4.1, now a test fixture.
