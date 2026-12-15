@@ -1,5 +1,8 @@
 # Agentex
 
+Source: [treyhuffine/agentex](https://github.com/treyhuffine/agentex).
+Maintainers: see [publishing](docs/publishing.md) for npm trusted publishing.
+
 Open-source infrastructure for running AI coding agents for local execution. Four composable packages:
 
 - **[@agentex/agent](./packages/agent)** — Execute Claude Code, Codex, Antigravity, Cursor, OpenCode, OpenClaw, or any CLI agent programmatically with streaming, sessions, runtime model discovery, skill discovery/invocation, and a unified interface.
@@ -13,7 +16,7 @@ The packages compose, but none depends on the others — `agent.execute({ cwd: w
 
 ```bash
 # Clone and install
-git clone https://github.com/your-org/agentex.git
+git clone https://github.com/treyhuffine/agentex.git
 cd agentex
 pnpm install
 

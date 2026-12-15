@@ -4,12 +4,12 @@
   "description": "Multi-channel AI agent communication gateway",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dynamismlabs/agentex.git",
+    "url": "git+https://github.com/treyhuffine/agentex.git",
     "directory": "packages/gateway"
   },
-  "homepage": "https://github.com/dynamismlabs/agentex/tree/main/packages/gateway#readme",
+  "homepage": "https://github.com/treyhuffine/agentex/tree/main/packages/gateway#readme",
   "bugs": {
-    "url": "https://github.com/dynamismlabs/agentex/issues"
+    "url": "https://github.com/treyhuffine/agentex/issues"
   },
   "type": "module",
   "exports": {
